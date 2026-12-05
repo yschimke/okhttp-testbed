@@ -4,6 +4,15 @@
   xmlns:tools="http://schemas.android.com/tools">
   <uses-permission android:name="android.permission.INTERNET" />
 
+  <!--
+    NamedGroupsDefaultsTest records the Conscrypt mainline module's version beside each release's
+    default named groups, since the module, not the API level, decides them. From API 30 package
+    visibility hides it unless it is declared here.
+  -->
+  <queries>
+    <package android:name="com.android.conscrypt" />
+  </queries>
+
   <application
     android:networkSecurityConfig="@xml/network_security_config"
     tools:targetApi="24" />
