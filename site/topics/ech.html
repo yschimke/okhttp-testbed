@@ -114,7 +114,7 @@
     are instrumentation tests on an API 37 emulator, where
     <code>android.net.ssl.EchConfigList</code> arrived. The device has no Docker, so the containers
     run on the host and the device reaches them over <code>adb reverse</code>. The suite tests
-    <code>5.5.0-SNAPSHOT</code> rather than the pinned release because it needs
+    <code>5.6.0-SNAPSHOT</code> rather than the pinned release because it needs
     <code>DnsOverHttps.Builder.includeServiceMetadata</code>, and no release has it: 5.4.0 resolves
     A and AAAA records only, so there is no <code>HTTPS</code> record to carry a config list at all.
   </p>

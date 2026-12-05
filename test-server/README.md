@@ -15,8 +15,8 @@ It covers three things nothing else here does:
 - **A trusted anchor we control.** The server mints its own CA at startup and serves it at
   `/ca.pem`. Asserting that a bad chain is *refused* works against anything; asserting that
   a good one is *accepted* needs a CA nobody else can change.
-- **The handshake, reported back.** `/tls` answers with the negotiated version, suite and
-  ALPN protocol, and with the offer they were chosen from — the client's supported versions,
+- **The handshake, reported back.** `/tls` answers with the negotiated version, suite, key
+  exchange group and ALPN protocol, whether a HelloRetryRequest was needed, and with the offer they were chosen from — the client's supported versions,
   cipher suites, curves and signature schemes, and the IDs of the extensions it sent, in
   order. That is issue #17's local half. The extension list is most of what a JA3 or JA4
   fingerprint is computed from; the extensions' *contents* are parsed away by `crypto/tls`
@@ -73,6 +73,7 @@ Listeners
 | `tls12` | `:8412` | TLS 1.2 only, `http/1.1`                                          |
 | `tls13` | `:8413` | TLS 1.3 only, `http/1.1`                                          |
 | `pqc`   | `:8414` | TLS 1.3 with X25519MLKEM768 only, `http/1.1`                       |
+| `classical` | `:8415` | TLS 1.3 with X25519, P-256 and P-384 only, `http/1.1`          |
 | `mtls`  | `:8425` | Requires a client certificate signed by the fixture CA            |
 | `badchain-expired` | `:8420` | A leaf that expired yesterday                            |
 | `badchain-wrong-host` | `:8421` | A valid chain for a name it is not served on          |
@@ -181,6 +182,7 @@ turns that listener off.
 | `HTTPS_ADDR` | `:8443` | TLS, with `h2` |
 | `TLS10_ADDR` … `TLS13_ADDR` | `:8410` … `:8413` | one TLS version each |
 | `PQC_ADDR` | `:8414` | TLS 1.3 restricted to X25519MLKEM768 |
+| `CLASSICAL_ADDR` | `:8415` | TLS 1.3 restricted to classical groups |
 | `BADCHAIN_EXPIRED_ADDR` | `:8420` | the expired chain |
 | `BADCHAIN_WRONG_HOST_ADDR` | `:8421` | the wrong-host chain |
 | `BADCHAIN_SELF_SIGNED_ADDR` | `:8422` | the self-signed chain |

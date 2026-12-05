@@ -31,7 +31,7 @@ Output is two files:
     <out>/history.json  a summary per collection, oldest first, capped
 
 Results are keyed by the OkHttp version under test, not by workflow: a container suite and
-an Android suite both testing 5.5.0-SNAPSHOT belong on one card, because comparing versions
+an Android suite both testing 5.6.0-SNAPSHOT belong on one card, because comparing versions
 is what this repository is for.
 
 The Gradle task a suite ran under decides whether its result gates. `test` failing means
@@ -423,6 +423,20 @@ def parse_tls_policy(directory: pathlib.Path) -> dict | None:
     return None
 
 
+def parse_named_groups(directory: pathlib.Path) -> dict | None:
+    """Read which named groups each TLS provider offered on this platform, and what came of it.
+
+    Like the TLS policy, the answer belongs to the platform (the JDK, and the Conscrypt beside
+    it), so it is kept per artifact and the page sets the platforms side by side.
+    """
+    for report in sorted(directory.rglob("namedgroups-*.json")):
+        try:
+            return json.loads(report.read_text())
+        except json.JSONDecodeError as e:
+            print(f"skipping unreadable {report}: {e}", file=sys.stderr)
+    return None
+
+
 def parse_ech_results(directory: pathlib.Path, platform: str, variant: str) -> list[dict]:
     """Read ECHConfigLists captured during connection attempts.
 
@@ -528,6 +542,7 @@ def parse_artifact(directory: pathlib.Path) -> dict | None:
         "dohMatrix": parse_doh_matrix(directory),
         "altSvc": parse_alt_svc(directory),
         "tlsPolicy": parse_tls_policy(directory),
+        "namedGroups": parse_named_groups(directory),
         "echResults": parse_ech_results(directory, platform, variant),
     }
 
@@ -548,6 +563,7 @@ def group_by_version(artifacts: list[dict]) -> list[dict]:
                 "dohMatrix": None,
                 "altSvc": None,
                 "tlsPolicy": [],
+                "namedGroups": [],
                 "echResults": [],
             },
         )
@@ -580,6 +596,12 @@ def group_by_version(artifacts: list[dict]) -> list[dict]:
                 existing.setdefault("checks", {}).update(artifact["tlsPolicy"].get("checks", {}))
             else:
                 version["tlsPolicy"].append({"platform": platform, **artifact["tlsPolicy"]})
+        # One record per platform: the difference between JDKs is the finding, so two platforms
+        # are never merged. A platform seen twice (a rerun) keeps its first record.
+        if artifact.get("namedGroups"):
+            platform = artifact["platform"] or "unknown"
+            if not any(record["platform"] == platform for record in version["namedGroups"]):
+                version["namedGroups"].append({"platform": platform, **artifact["namedGroups"]})
         version["echResults"].extend(artifact["echResults"])
 
     for version in versions.values():

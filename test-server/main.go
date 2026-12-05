@@ -47,6 +47,13 @@ type server struct {
 	mu        sync.Mutex
 }
 
+// The key exchange groups of the pqc and classical listeners, shared with the tests that hold
+// each listener to its list.
+var (
+	postQuantumGroups = []tls.CurveID{tls.X25519MLKEM768}
+	classicalGroups   = []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384}
+)
+
 func main() {
 	log.SetFlags(log.LstdFlags | log.LUTC)
 
@@ -129,8 +136,24 @@ func main() {
 			Note: "requires the X25519MLKEM768 post-quantum hybrid named group",
 		})
 		srv := s.tlsServer(addr, tlsVersions{min: tls.VersionTLS13, max: tls.VersionTLS13}, false)
-		srv.TLSConfig.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+		srv.TLSConfig.CurvePreferences = postQuantumGroups
 		serve("pqc", func() error { return srv.ListenAndServeTLS("", "") })
+		s.shutdownWith(ctx, srv)
+	}
+
+	// TLS 1.3 with classical key exchange only: the pqc listener's opposite. A client that puts
+	// X25519MLKEM768 first and sends a key share for nothing else has to be asked again here, so
+	// /tls's helloRetryRequest says whether a post-quantum-first list costs a round trip against
+	// a server that hasn't adopted it.
+	if addr := env("CLASSICAL_ADDR", ":8415"); addr != "" {
+		s.addListener(listener{
+			Name: "classical", Addr: addr, TLS: true,
+			MinVersion: "TLSv1.3", MaxVersion: "TLSv1.3", ALPN: "http/1.1",
+			Note: "TLS 1.3 with classical groups only: X25519, P-256, P-384",
+		})
+		srv := s.tlsServer(addr, tlsVersions{min: tls.VersionTLS13, max: tls.VersionTLS13}, false)
+		srv.TLSConfig.CurvePreferences = classicalGroups
+		serve("classical", func() error { return srv.ListenAndServeTLS("", "") })
 		s.shutdownWith(ctx, srv)
 	}
 

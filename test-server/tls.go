@@ -384,11 +384,18 @@ func (c *helloCache) drop(remoteAddr string) {
 
 // What /tls reports: the negotiated outcome, and the offer it was chosen from.
 type handshakeReport struct {
-	Version             string           `json:"version"`
-	CipherSuite         string           `json:"cipherSuite"`
-	NegotiatedProtocol  string           `json:"negotiatedProtocol"`
-	ServerName          string           `json:"serverName"`
-	Resumed             bool             `json:"resumed"`
+	Version     string `json:"version"`
+	CipherSuite string `json:"cipherSuite"`
+	// The key exchange group the handshake settled on, from the client's supported_groups:
+	// X25519MLKEM768 for post-quantum, X25519 or a P-curve for classical. Empty before TLS 1.3
+	// with RSA key exchange, where no group is used.
+	Group              string `json:"group"`
+	NegotiatedProtocol string `json:"negotiatedProtocol"`
+	ServerName         string `json:"serverName"`
+	Resumed            bool   `json:"resumed"`
+	// True when the server had to send a HelloRetryRequest: the client offered a group the
+	// server accepts but sent no key share for it, which costs a whole extra round trip.
+	HelloRetryRequest   bool             `json:"helloRetryRequest"`
 	ECHAccepted         bool             `json:"echAccepted"`
 	ClientCertificates  []string         `json:"clientCertificates"`
 	HTTPProtocol        string           `json:"httpProtocol"`
@@ -430,9 +437,11 @@ func (s *server) handshake(r *http.Request) *handshakeReport {
 	report := &handshakeReport{
 		Version:             versionName(state.Version),
 		CipherSuite:         tls.CipherSuiteName(state.CipherSuite),
+		Group:               groupName(state.CurveID),
 		NegotiatedProtocol:  state.NegotiatedProtocol,
 		ServerName:          state.ServerName,
 		Resumed:             state.DidResume,
+		HelloRetryRequest:   state.HelloRetryRequest,
 		ECHAccepted:         state.ECHAccepted,
 		HTTPProtocol:        r.Proto,
 		ClientCertificates:  []string{},
@@ -549,6 +558,14 @@ func versionName(version uint16) string {
 		// GREASE values land here, and reporting them as-is is the honest answer.
 		return fmt.Sprintf("0x%04x", version)
 	}
+}
+
+// groupName is curveName for a negotiated group, where zero means none was used.
+func groupName(curve tls.CurveID) string {
+	if curve == 0 {
+		return ""
+	}
+	return curveName(curve)
 }
 
 func curveName(curve tls.CurveID) string {

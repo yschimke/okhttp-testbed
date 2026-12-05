@@ -13,6 +13,35 @@ SPEC.loader.exec_module(collect_results)
 
 
 class CollectResultsTest(unittest.TestCase):
+    def test_named_groups_are_kept_per_platform(self):
+        report = {
+            "task": "postQuantumTest",
+            "javaVersion": "21.0.9",
+            "observations": [
+                {"provider": "JSSE", "configuration": "default", "listener": "any group",
+                 "outcome": "connected", "offered": ["X25519", "CurveP256"], "negotiated": "X25519",
+                 "helloRetryRequest": False, "detail": ""},
+            ],
+        }
+        artifacts = []
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            for java in ("21", "25"):
+                artifact = pathlib.Path(temporary_dir) / f"container-test-results-pinned-jdk{java}"
+                (artifact / "postQuantumTest").mkdir(parents=True)
+                (artifact / "run-metadata.json").write_text(json.dumps({
+                    "workflow": "containers", "okhttpVersion": "5.4.0", "platform": f"JDK {java}",
+                }))
+                (artifact / "postQuantumTest" / "TEST-x.xml").write_text(
+                    '<testsuite name="okhttp.testbed.containers.NamedGroupsMatrixTest">'
+                    '<testcase name="probe"/></testsuite>'
+                )
+                (artifact / "namedgroups-postQuantumTest.json").write_text(json.dumps(report))
+                artifacts.append(collect_results.parse_artifact(artifact))
+
+        [version] = collect_results.group_by_version(artifacts)
+        self.assertEqual(["JDK 21", "JDK 25"], [r["platform"] for r in version["namedGroups"]])
+        self.assertEqual(["X25519", "CurveP256"], version["namedGroups"][0]["observations"][0]["offered"])
+
     def test_metadata_only_artifact_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             artifact = pathlib.Path(temporary_dir)

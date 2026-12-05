@@ -3,7 +3,7 @@ plugins {
 }
 
 // The version of OkHttp under test. Override to check a release candidate or a snapshot:
-//   ./gradlew test -PokhttpVersion=5.5.0-SNAPSHOT
+//   ./gradlew test -PokhttpVersion=5.6.0-SNAPSHOT
 val okhttpVersion =
   providers
     .gradleProperty("okhttpVersion")
@@ -90,10 +90,15 @@ val loomTestPattern = "**/BasicLoomTest.class"
 // malformed response fails at all, stays fatal.
 val hostileTestPattern = "**/HostileRetryTest.class"
 
-// PostQuantumTest asserts the capability we want rather than today's expected failure. JDK 25 and
-// earlier do not offer X25519MLKEM768, so keep the finding visible in JUnit without making the
-// containers build red; it should turn green unchanged when the client/provider supports it.
-val postQuantumTestPattern = "**/PostQuantumTest.class"
+// PostQuantumTest asserts the capability we want rather than today's expected failure. Whether the
+// JDK offers X25519MLKEM768 depends on the build (JDK 21 doesn't; the JDK 25.0.5 and 27 builds
+// probed do), so keep the finding visible in JUnit without making the containers build red.
+// NamedGroupsReportTest is the same kind of question, about what a pinned post-quantum
+// named-group list would cost on the JDK's own JSSE: a fact to read across the JDK matrix.
+// NamedGroupsMatrixTest asserts nothing; it records each provider's offer on this JDK for the
+// site's side-by-side table, which is why it writes namedgroups-postQuantumTest.json.
+val postQuantumTestPattern =
+  arrayOf("**/PostQuantumTest.class", "**/NamedGroupsReportTest.class", "**/NamedGroupsMatrixTest.class")
 
 // MockServer is the one thing on this classpath that isn't Java 8 bytecode: the client's own
 // classes are compiled for 17, so on an older test JDK every suite that touches it dies during
@@ -126,7 +131,7 @@ tasks.test {
   systemProperty("testbed.tlspolicy.report", tlsPolicy.get().asFile.absolutePath)
   outputs.file(tlsPolicy)
 
-  exclude(loomTestPattern, hostileTestPattern, postQuantumTestPattern)
+  exclude(loomTestPattern, hostileTestPattern, *postQuantumTestPattern)
   if (!mockServerRuns) {
     exclude(mockServerTestPattern)
     doFirst {
@@ -169,12 +174,16 @@ val hostileTest =
 val postQuantumTest =
   tasks.register<Test>("postQuantumTest") {
     group = "verification"
-    description = "Reports whether OkHttp can connect using X25519MLKEM768. Records failures without failing the build."
+    description = "Reports whether OkHttp can connect using X25519MLKEM768, and what pinning named groups costs. Records failures without failing the build."
 
     val testSourceSet = sourceSets.test.get()
     testClassesDirs = testSourceSet.output.classesDirs
     classpath = testSourceSet.runtimeClasspath
-    include(postQuantumTestPattern)
+    include(*postQuantumTestPattern)
+
+    val namedGroups = layout.buildDirectory.file("test-results/namedgroups-postQuantumTest.json")
+    systemProperty("testbed.namedgroups.report", namedGroups.get().asFile.absolutePath)
+    outputs.file(namedGroups)
 
     ignoreFailures = true
   }
@@ -193,6 +202,10 @@ dependencies {
   // SvcParamTest points a DoH client at the ECH fixture's resolver, which is the only way to ask
   // about `HTTPS` record parameters nobody publishes.
   testImplementation("com.squareup.okhttp3:okhttp-dnsoverhttps:$okhttpVersion")
+
+  // NamedGroupsTest's post-quantum provider: Conscrypt sets named groups on every JDK and offers
+  // X25519MLKEM768, where JSSE needs Java 20 for the first and a JDK with hybrid key exchange for the second.
+  testImplementation(libs.conscrypt.openjdk.uber)
 
   testImplementation(libs.junit.jupiter.api)
   testImplementation(libs.junit.jupiter.params)

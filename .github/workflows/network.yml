@@ -38,7 +38,7 @@ on:
   workflow_dispatch:
     inputs:
       okhttpVersion:
-        description: 'OkHttp version under test (e.g. 5.4.0, 5.5.0-SNAPSHOT)'
+        description: 'OkHttp version under test (e.g. 5.4.0, 5.6.0-SNAPSHOT)'
         required: false
         type: string
 
@@ -91,7 +91,7 @@ jobs:
         okhttpVersion: >-
           ${{ fromJSON(
             inputs.okhttpVersion && format('["{0}"]', inputs.okhttpVersion)
-            || '["", "5.5.0-SNAPSHOT"]'
+            || '["", "5.6.0-SNAPSHOT"]'
           ) }}
 
         # The same JDKs the container suites run, and here the axis is the point rather than a

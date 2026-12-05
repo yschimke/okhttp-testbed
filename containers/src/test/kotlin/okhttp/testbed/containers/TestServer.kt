@@ -64,6 +64,12 @@ object TestServer {
   const val PQC_PORT = 8414
 
   /**
+   * TLS 1.3 restricted to classical groups: X25519, P-256 and P-384. The [PQC_PORT]'s opposite,
+   * and where a client that sends a key share only for X25519MLKEM768 is made to retry.
+   */
+  const val CLASSICAL_PORT = 8415
+
+  /**
    * Mutual TLS: a client certificate is required here and merely welcome everywhere else.
    *
    * The distinction is what makes the assertions possible. `RequestClientCert` on the other
@@ -100,6 +106,7 @@ object TestServer {
       TLS12_PORT,
       TLS13_PORT,
       PQC_PORT,
+      CLASSICAL_PORT,
       MTLS_PORT,
       EXPIRED_PORT,
       WRONG_HOST_PORT,

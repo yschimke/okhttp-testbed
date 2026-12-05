@@ -6,7 +6,7 @@ plugins {
 // The version of OkHttp under test. This suite defaults to the snapshot rather than to the
 // release the other suites pin, because ECH needs `DnsOverHttps.includeServiceMetadata` and
 // no release has it yet. Override the same way as everywhere else:
-//   ./gradlew android-ech:connectedDebugAndroidTest -PokhttpVersion=5.5.0-SNAPSHOT
+//   ./gradlew android-ech:connectedDebugAndroidTest -PokhttpVersion=5.6.0-SNAPSHOT
 val okhttpVersion =
   providers
     .gradleProperty("okhttpVersion")

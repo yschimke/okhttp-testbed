@@ -259,6 +259,13 @@ func TestTLSReportsTheHandshakeAndTheOffer(t *testing.T) {
 	if !strings.HasPrefix(report.Version, "TLSv1.") {
 		t.Errorf("version = %q", report.Version)
 	}
+	// Go's client and server both prefer the post-quantum hybrid, so that is what they agree on.
+	if report.Group != "X25519MLKEM768" {
+		t.Errorf("group = %q", report.Group)
+	}
+	if report.HelloRetryRequest {
+		t.Error("a HelloRetryRequest for a client that sent a share for the server's first choice")
+	}
 	if report.Offered == nil {
 		t.Fatalf("no ClientHello recorded: %s", report.OfferedUnavailable)
 	}
@@ -391,7 +398,7 @@ func TestPostQuantumListenerRequiresX25519MLKEM768(t *testing.T) {
 
 	server := httptest.NewUnstartedServer(s.handler())
 	server.TLS = s.tlsServer("", tlsVersions{min: tls.VersionTLS13, max: tls.VersionTLS13}, false).TLSConfig
-	server.TLS.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	server.TLS.CurvePreferences = postQuantumGroups
 	server.StartTLS()
 	defer server.Close()
 
@@ -414,6 +421,68 @@ func TestPostQuantumListenerRequiresX25519MLKEM768(t *testing.T) {
 	if response, err := get(tls.X25519); err == nil {
 		_ = response.Body.Close()
 		t.Fatal("the PQC listener accepted classical X25519")
+	}
+}
+
+// The classical listener must refuse the hybrid group, and report a HelloRetryRequest when a
+// client sent its only key share for a group the listener doesn't take. NamedGroupsReportTest
+// reads that flag to ask whether a post-quantum-first list costs OkHttp a round trip.
+func TestClassicalListenerRetriesAPostQuantumOnlyKeyShare(t *testing.T) {
+	s, plain := newTestServer(t)
+	if !s.certs.selfMade {
+		t.Skip("TLS_CERT_FILE is set; there is no fixture CA to trust")
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEMOf(t, plain)) {
+		t.Fatal("the fixture CA did not parse")
+	}
+
+	server := httptest.NewUnstartedServer(s.handler())
+	server.TLS = s.tlsServer("", tlsVersions{min: tls.VersionTLS13, max: tls.VersionTLS13}, false).TLSConfig
+	server.TLS.CurvePreferences = classicalGroups
+	server.StartTLS()
+	defer server.Close()
+
+	report := func(groups ...tls.CurveID) (*handshakeReport, error) {
+		client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs:          pool,
+			MinVersion:       tls.VersionTLS13,
+			MaxVersion:       tls.VersionTLS13,
+			CurvePreferences: groups,
+		}}}
+		response, err := client.Get(server.URL + "/tls")
+		if err != nil {
+			return nil, err
+		}
+		defer response.Body.Close()
+		var report handshakeReport
+		if err := json.NewDecoder(response.Body).Decode(&report); err != nil {
+			return nil, err
+		}
+		return &report, nil
+	}
+
+	if _, err := report(postQuantumGroups...); err == nil {
+		t.Fatal("the classical listener accepted X25519MLKEM768 alone")
+	}
+
+	// A share for a group the listener takes: answered first time.
+	direct, err := report(tls.X25519)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if direct.Group != "X25519" || direct.HelloRetryRequest {
+		t.Errorf("x25519 alone: group = %q, helloRetryRequest = %v", direct.Group, direct.HelloRetryRequest)
+	}
+
+	// Hybrid first and P-256 second: Go's client sends a share for its first choice only, which the
+	// listener can't use, so it has to ask again for P-256.
+	retried, err := report(tls.X25519MLKEM768, tls.CurveP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if retried.Group != "CurveP256" || !retried.HelloRetryRequest {
+		t.Errorf("hybrid then P-256: group = %q, helloRetryRequest = %v", retried.Group, retried.HelloRetryRequest)
 	}
 }
 
