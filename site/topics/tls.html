@@ -45,6 +45,29 @@
   <p>These values come directly from the latest network result. “Accepted” and “refused” describe platform behaviour; they are not editorial verdicts.</p>
   <div id="topic-observations"></div>
 
+  <h2 id="named-groups-by-platform">Named groups by platform</h2>
+  <p>
+    Which key-exchange groups each TLS provider offers in its ClientHello, and what that gets it, on
+    every JDK the container matrix runs. Three configurations: the provider's <strong>default</strong>,
+    <strong>Chrome's list</strong> (X25519MLKEM768, x25519, secp256r1, secp384r1 — what a pinned
+    <code>ConnectionSpec</code> would send), and a list led by a name <strong>no provider knows</strong>,
+    standing in for whatever is standardised next. Groups are set through a socket factory with
+    <code>SSLParameters.setNamedGroups</code> (Java 20+) or <code>Conscrypt.setNamedGroups</code>,
+    because no released OkHttp has the setting; lysine-dev/okhttp#9517 proposes it.
+  </p>
+  <ul>
+    <li><strong>Offered</strong> is the ClientHello's <code>supported_groups</code> as test-server saw it, in Go's names (<code>CurveP256</code> is secp256r1).</li>
+    <li><strong>Classical-only server</strong> accepts x25519 and the NIST curves. “Retried” means the first ClientHello had no key share it could use and the server sent a HelloRetryRequest: a round trip a post-quantum-first list must not cost.</li>
+    <li><strong>X25519MLKEM768-only server</strong> shows whether post-quantum key exchange is actually reached. Refusal is the correct answer for a classical offer.</li>
+  </ul>
+  <p>
+    The differences to read for: JDK 21 drops X25519MLKEM768 from any list without complaint, JDK builds
+    with hybrid key exchange offer it by default, JSSE below Java 20 can't be given a list at all, and
+    Conscrypt's rows don't change with the JDK. Recorded by <code>NamedGroupsMatrixTest</code>; the
+    assertions live in <code>NamedGroupsTest</code> (gating) and <code>NamedGroupsReportTest</code>.
+  </p>
+  <div id="named-groups"></div>
+
   <h2 id="probed-endpoints">Probed endpoints</h2>
   <div id="topic-endpoints"></div>
 

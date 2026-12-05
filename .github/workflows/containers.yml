@@ -161,5 +161,6 @@ jobs:
           path: |
             containers/build/test-results/*/*.xml
             containers/build/test-results/tlspolicy-*.json
+            containers/build/test-results/namedgroups-*.json
             containers/build/test-results/run-metadata.json
           retention-days: 30

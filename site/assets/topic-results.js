@@ -20,7 +20,7 @@ const TOPICS = {
     empty: "No DNS suites were present in the latest published result.",
   },
   tls: {
-    suites: /(?:Tls|ConnectionSpec|Certificate|Pinning|BadChain|ClientHello|Sni|Alpn|LetsEncrypt|MockServer)/i,
+    suites: /(?:Tls|ConnectionSpec|Certificate|Pinning|BadChain|ClientHello|Sni|Alpn|LetsEncrypt|MockServer|NamedGroups|PostQuantum)/i,
     empty: "No TLS suites were present in the latest published result.",
   },
   proxies: {
@@ -202,6 +202,79 @@ function renderTlsObservations(snapshot) {
   target.replaceChildren(...(cards.length ? cards : [topicEl("p", { textContent: "No TLS observations were recorded in this run." })]));
 }
 
+/*
+ * Named groups, per provider and platform. The rows are ordered provider, configuration, platform
+ * so that one provider's answer on every JDK reads down a column: that difference is the finding.
+ * The socket factory under test is OkHttp-independent, so platforms are deduplicated across
+ * OkHttp versions rather than repeated for each.
+ */
+function renderNamedGroups(snapshot) {
+  const target = document.getElementById("named-groups");
+  if (!target) return;
+
+  const platforms = new Map();
+  for (const version of snapshot.versions) {
+    for (const record of version.namedGroups || []) {
+      if (!platforms.has(record.platform)) platforms.set(record.platform, record);
+    }
+  }
+  if (!platforms.size) {
+    target.replaceChildren(topicEl("p", { textContent: "No named-group observations were recorded in this run." }));
+    return;
+  }
+
+  const rows = new Map();
+  for (const [platform, record] of platforms) {
+    for (const o of record.observations || []) {
+      const key = `${o.provider}\u0000${o.configuration}\u0000${platform}`;
+      if (!rows.has(key)) {
+        const providerLabel = o.provider === "Conscrypt" && record.conscryptVersion ? `Conscrypt ${record.conscryptVersion}` : o.provider;
+        rows.set(key, { provider: providerLabel, configuration: o.configuration, platform, listeners: {} });
+      }
+      rows.get(key).listeners[o.listener] = o;
+    }
+  }
+
+  const unsupported = () => topicPill("skipped", "unsupported");
+  const offered = (o) => {
+    if (!o) return topicPill("unknown", "—");
+    if (o.outcome === "unsupported") return unsupported();
+    if (o.outcome !== "connected") return topicEl("span", { title: o.detail }, topicPill("failed", "refused"));
+    return topicEl("span", { className: "mono" }, o.offered.join(", ") || "—");
+  };
+  const classical = (o) => {
+    if (!o) return topicPill("unknown", "—");
+    if (o.outcome === "unsupported") return unsupported();
+    if (o.outcome !== "connected") return topicEl("span", { title: o.detail }, topicPill("failed", "refused"));
+    return topicEl("span", {}, [
+      topicEl("span", { className: "mono", textContent: `${o.negotiated || "?"} ` }),
+      o.helloRetryRequest ? topicPill("finding", "retried") : topicPill("passed", "first flight"),
+    ]);
+  };
+  const postQuantum = (o) => {
+    if (!o) return topicPill("unknown", "—");
+    if (o.outcome === "unsupported") return unsupported();
+    // Refused is correct for a classical-only offer, so it is neutral rather than red.
+    return o.outcome === "connected"
+      ? topicPill("passed", o.negotiated || "connected")
+      : topicEl("span", { title: o.detail }, topicPill("skipped", "refused"));
+  };
+
+  target.replaceChildren(topicEl("div", { className: "table-scroll" }, topicEl("table", {}, [
+    topicEl("thead", {}, topicEl("tr", {}, [
+      "Provider", "Groups set", "Platform", "Offered (in order)", "Classical-only server", "X25519MLKEM768-only server",
+    ].map((text) => topicEl("th", { textContent: text })))),
+    topicEl("tbody", {}, [...rows.values()].map((row) => topicEl("tr", {}, [
+      topicEl("td", { className: "suite", textContent: row.provider }),
+      topicEl("td", { textContent: row.configuration }),
+      topicEl("td", { className: "mono", textContent: row.platform }),
+      topicEl("td", {}, offered(row.listeners["any group"])),
+      topicEl("td", {}, classical(row.listeners["classical only"])),
+      topicEl("td", {}, postQuantum(row.listeners["X25519MLKEM768 only"])),
+    ]))),
+  ])));
+}
+
 (async () => {
   const topic = document.body.dataset.topic;
   const config = TOPICS[topic];
@@ -213,6 +286,7 @@ function renderTlsObservations(snapshot) {
     renderSuites(snapshot, config);
     if (topic === "dns") renderDnsMatrix(snapshot);
     if (topic === "tls") renderTlsObservations(snapshot);
+    if (topic === "tls") renderNamedGroups(snapshot);
     renderEndpoints(snapshot);
   } catch (error) {
     document.getElementById("topic-run-summary").replaceChildren(

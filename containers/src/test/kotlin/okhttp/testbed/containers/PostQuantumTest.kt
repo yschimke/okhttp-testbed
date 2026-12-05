@@ -43,6 +43,9 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * [lysine-dev/okhttp#9517](https://github.com/lysine-dev/okhttp/pull/9517) proposes the public
  * `ConnectionSpec` selector for named groups. This test deliberately uses only APIs in published
  * artifacts, so it can record the before-and-after result across the testbed's version matrix.
+ *
+ * [NamedGroupsTest] covers the other route, available today: choosing groups on the socket
+ * through a custom `SSLSocketFactory`, with Conscrypt as the provider that offers the hybrid.
  */
 @Testcontainers
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
