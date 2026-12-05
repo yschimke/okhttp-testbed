@@ -147,18 +147,19 @@
         <tr>
           <td class="suite">Android</td>
           <td class="mono">17 (API 37)</td>
-          <td>Set by the Conscrypt system module</td>
-          <td><span class="pill unknown">measuring</span></td>
+          <td class="mono">X25519, P-256, P-384</td>
+          <td><span class="pill skipped">no</span></td>
           <td>Yes, <code>SSLParameters.setNamedGroups</code> (new in API 37)</td>
-          <td>Reports disagree on the default; measured below on API 37.1 and 37.2</td>
+          <td>Measured (CI: API 37.1 and 37.2-beta3 emulators, 2026-12-05). Public reports disagreed; the emulator images' Conscrypt module offers no hybrid by default</td>
         </tr>
       </tbody>
     </table>
   </div>
   <p>
-    <strong>Most exposed today:</strong> OkHttp on the JDK's own TLS from 8 to 21, and 25 before
-    25.0.5. None offer the hybrid by default, and JDK 21 — the LTS most services run — drops it even
-    when asked. Bundled Conscrypt 2.7+ and JDK 25.0.5+/27 are post-quantum with no change at all.
+    <strong>Most exposed today:</strong> OkHttp on Android's own TLS, which offers no hybrid even on
+    Android 17, and on the JDK's own TLS from 8 to 21, and 25 before 25.0.5. JDK 21 — the LTS most
+    services run — drops X25519MLKEM768 even when asked. Bundled Conscrypt 2.7+ and JDK 25.0.5+/27
+    are post-quantum with no change at all.
   </p>
 
   <h2 id="named-groups-by-platform">Named groups by platform</h2>
