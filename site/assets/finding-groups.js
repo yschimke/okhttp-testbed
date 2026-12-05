@@ -94,6 +94,7 @@
     [/(?:Dns|Doh|HttpsRecord|HappyEyeballs|SvcParam)/i, "dns", "DNS", "current-results"],
     [/(?:Loom)/i, "loom", "Virtual threads", "current-results"],
     [/(?:Proxy)/i, "proxies", "Proxies", "current-results"],
+    [/(?:PostQuantum|NamedGroups)/i, "pqc", "Post-quantum TLS", "current-results"],
     [/(?:Tls|ConnectionSpec|Certificate|Pinning|BadChain|ClientHello|Sni|Alpn|LetsEncrypt|MockServer)/i, "tls", "TLS", "current-results"],
     [/(?:GoHttpbin|HttpSemantics|Hostile|Http2|AltSvc|TestServer)/i, "test-servers", "Test servers", "current-results"],
   ];

@@ -20,8 +20,12 @@ const TOPICS = {
     empty: "No DNS suites were present in the latest published result.",
   },
   tls: {
-    suites: /(?:Tls|ConnectionSpec|Certificate|Pinning|BadChain|ClientHello|Sni|Alpn|LetsEncrypt|MockServer|NamedGroups|PostQuantum)/i,
+    suites: /(?:Tls|ConnectionSpec|Certificate|Pinning|BadChain|ClientHello|Sni|Alpn|LetsEncrypt|MockServer)/i,
     empty: "No TLS suites were present in the latest published result.",
+  },
+  pqc: {
+    suites: /(?:PostQuantum|NamedGroups)/i,
+    empty: "No post-quantum suites were present in the latest published result.",
   },
   proxies: {
     suites: /(?:Proxy)/i,
@@ -228,7 +232,12 @@ function renderNamedGroups(snapshot) {
     for (const o of record.observations || []) {
       const key = `${o.provider}\u0000${o.configuration}\u0000${platform}`;
       if (!rows.has(key)) {
-        const providerLabel = o.provider === "Conscrypt" && record.conscryptVersion ? `Conscrypt ${record.conscryptVersion}` : o.provider;
+        // The version that decides the answer: the library's for Conscrypt, the system module's
+        // for Android, which Google Play updates independently of the API level.
+        const providerLabel = !record.conscryptVersion ? o.provider
+          : o.provider === "Conscrypt" ? `Conscrypt ${record.conscryptVersion}`
+          : o.provider === "Android platform" ? `Android platform (Conscrypt module ${record.conscryptVersion})`
+          : o.provider;
         rows.set(key, { provider: providerLabel, configuration: o.configuration, platform, listeners: {} });
       }
       rows.get(key).listeners[o.listener] = o;
@@ -286,7 +295,7 @@ function renderNamedGroups(snapshot) {
     renderSuites(snapshot, config);
     if (topic === "dns") renderDnsMatrix(snapshot);
     if (topic === "tls") renderTlsObservations(snapshot);
-    if (topic === "tls") renderNamedGroups(snapshot);
+    if (topic === "pqc") renderNamedGroups(snapshot);
     renderEndpoints(snapshot);
   } catch (error) {
     document.getElementById("topic-run-summary").replaceChildren(

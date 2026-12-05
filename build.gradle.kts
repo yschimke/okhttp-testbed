@@ -25,10 +25,16 @@ val testJavaVersion =
 //
 // Above 21 the compiler has to be the newer one — javac cannot target a release it postdates —
 // so this tracks the test JDK upwards and stops on the way down.
-val compileJavaVersion = maxOf(testJavaVersion, 21)
+//
+// The bytecode target stops at the newest JVM Kotlin can emit for, though: Kotlin 2.4 has no JVM 27
+// target, and a test JDK newer than that runs 25 bytecode as well as its own. What a newer row
+// asks about is the runtime (its TLS defaults, its virtual threads), not the class file version.
+val newestKotlinTarget = 25
+val targetJavaVersion = minOf(testJavaVersion, newestKotlinTarget)
+val compileJavaVersion = maxOf(targetJavaVersion, 21)
 
 // Kotlin spells Java 8 "1.8" and everything since by its number.
-val jvmTargetName = if (testJavaVersion == 8) "1.8" else testJavaVersion.toString()
+val jvmTargetName = if (targetJavaVersion == 8) "1.8" else targetJavaVersion.toString()
 
 // Packages a suite must not touch. The testbed exists to test OkHttp the way its users
 // get it — the published artifact's public API. Anything below reaches past that, either
@@ -106,7 +112,7 @@ subprojects {
     }
 
     tasks.withType<JavaCompile>().configureEach {
-      options.release.set(testJavaVersion)
+      options.release.set(targetJavaVersion)
     }
 
     tasks.withType<KotlinJvmCompile>().configureEach {

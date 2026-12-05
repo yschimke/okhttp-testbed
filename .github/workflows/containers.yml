@@ -65,12 +65,16 @@ jobs:
         # BasicLoomTest is `@EnabledForJreRange(min = JAVA_21)`, and JEP 491 changes its answer
         # on 24+, so the 21 and 25 rows are the before and after of that finding.
         #
+        # 27 is the current feature release, past the LTS. It is here for post-quantum TLS:
+        # JEP 527 puts X25519MLKEM768 first by default, so it is the JDK release the PQC page's
+        # JVM row is read against, beside 25.0.5's backport of the same change.
+        #
         # Per-commit runs stay on one JDK: those runs are about this repository, and the
         # question of how a published OkHttp behaves across JDKs is a daily one.
         javaVersion: >-
           ${{ fromJSON(
             (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-            && '[8, 11, 17, 21, 25]'
+            && '[8, 11, 17, 21, 25, 27]'
             || '[21]'
           ) }}
 
@@ -95,9 +99,11 @@ jobs:
           # Two of them. Gradle needs 17 or newer to run at all, so on the older rows the JDK
           # under test cannot also be the one running the build — 21 is JAVA_HOME because it is
           # last, and the toolchain named on the Gradle line below is what the suites are
-          # compiled for and run on.
+          # compiled for and run on. 27 needs a third: Kotlin can't target it yet, so its suites
+          # compile on 25 and run on 27 (see compileJavaVersion in build.gradle.kts).
           java-version: |
             ${{ matrix.javaVersion }}
+            ${{ matrix.javaVersion > 25 && '25' || '' }}
             21
 
       - name: Setup Gradle
@@ -109,7 +115,7 @@ jobs:
         run: >
           ./gradlew containers:test containers:loomTest containers:hostileTest containers:postQuantumTest --continue
           -PtestJavaVersion=${{ matrix.javaVersion }}
-          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_${{ matrix.javaVersion }}_X64,JAVA_HOME_21_X64
+          -Porg.gradle.java.installations.fromEnv=JAVA_HOME_${{ matrix.javaVersion }}_X64,JAVA_HOME_25_X64,JAVA_HOME_21_X64
           ${{ matrix.okhttpVersion && format('-PokhttpVersion={0}', matrix.okhttpVersion) || '' }}
 
       # What the XML can't say: which OkHttp version 'pinned' actually resolved to, and
