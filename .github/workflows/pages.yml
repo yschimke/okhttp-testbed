@@ -108,7 +108,12 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts
           found=false
-          for workflow in $TEST_WORKFLOWS; do
+
+          # Copies the most recent usable run whose event matches $2 (a jq test) into artifacts/,
+          # replacing any artifact of the same name, so a later call's results win where both
+          # ran the same job and the earlier call's stay where only it did.
+          collect() {
+            local workflow="$1" events="$2" run_ids run_id candidate
             # The most recent run that actually carries results, not simply the most recent
             # one. Several things produce a completed run with no artifacts: the network
             # workflow's per-commit compile job, which deliberately runs no tests; a job that
@@ -116,14 +121,15 @@ jobs:
             # expired. Walking back a few runs finds the last real one instead of blanking a
             # workflow's results because the newest run had nothing to say.
             run_ids=$(gh run list --workflow "$workflow" --branch main --status completed \
-              --limit 10 --json databaseId --jq '.[].databaseId')
+              --limit 20 --json databaseId,event \
+              --jq ".[] | select(.event | test(\"$events\")) | .databaseId")
             if [ -z "$run_ids" ]; then
-              echo "no completed $workflow run on main yet"
-              continue
+              echo "no completed $workflow run on main matching $events"
+              return 0
             fi
             for run_id in $run_ids; do
               candidate="downloads/$workflow/$run_id"
-              if gh run download "$run_id" --dir "$candidate" 2>/dev/null; then
+              if [ -d "$candidate" ] || gh run download "$run_id" --dir "$candidate" 2>/dev/null; then
                 metadata_count=0
                 usable=true
                 while IFS= read -r -d '' metadata; do
@@ -135,16 +141,29 @@ jobs:
                   fi
                 done < <(find "$candidate" -type f -name run-metadata.json -print0)
                 if [ "$metadata_count" -gt 0 ] && [ "$usable" = true ]; then
+                  for artifact in "$candidate"/*/; do
+                    rm -rf "artifacts/$(basename "$artifact")"
+                  done
                   cp -R "$candidate"/. artifacts/
-                  echo "collected $workflow run $run_id"
+                  echo "collected $workflow run $run_id ($events)"
                   found=true
-                  break
+                  return 0
                 fi
                 echo "no complete test artifacts on $workflow run $run_id"
               else
                 echo "no artifacts on $workflow run $run_id"
               fi
             done
+          }
+
+          for workflow in $TEST_WORKFLOWS; do
+            # Two passes. Push runs test one JDK and one emulator; only the scheduled and
+            # manual runs carry the whole matrix. Taking just the newest run meant every merge
+            # after the nightly run wiped JDK 8–27 and every emulator but one off the site. So
+            # the newest full-matrix run first, then the newest run of any kind on top of it:
+            # the rows it shares are replaced by fresher results, the rest are kept.
+            collect "$workflow" '^(schedule|workflow_dispatch)$'
+            collect "$workflow" '.'
           done
           echo "found=$found" >> "$GITHUB_OUTPUT"
 

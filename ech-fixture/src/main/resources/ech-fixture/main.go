@@ -20,6 +20,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -140,6 +141,9 @@ func runTarget() {
 			}}, nil
 		},
 		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if hello.Conn != nil {
+				offers.Store(hello.Conn.RemoteAddr().String(), hello.SupportedCurves)
+			}
 			if hello.ServerName == issue1561PublicName {
 				return &issue1561Certificate, nil
 			}
@@ -151,17 +155,55 @@ func runTarget() {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprintf(w, `{"echAccepted":%t,"serverName":%q}`, r.TLS.ECHAccepted, r.TLS.ServerName)
 	})
+	// The key exchange this connection used, and the groups its ClientHello offered, for the
+	// Android suite that records each platform release's defaults. Every group Go implements is
+	// accepted here, X25519MLKEM768 included, so the result is the client's preference.
+	mux.HandleFunc("/tls", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, namedGroupsReport(r))
+	})
 	server := &http.Server{Addr: ":8443", Handler: mux, TLSConfig: tlsConfig}
 	log.Fatal(server.ListenAndServeTLS("", ""))
+}
+
+// The ClientHello's supported_groups, by client address, captured in GetCertificate: the
+// handler only sees the finished handshake, which records the group chosen but not the offer.
+var offers sync.Map
+
+func namedGroupsReport(r *http.Request) string {
+	var offered []string
+	if value, ok := offers.Load(r.RemoteAddr); ok {
+		for _, curve := range value.([]tls.CurveID) {
+			offered = append(offered, curveName(curve))
+		}
+	}
+	quoted := make([]string, len(offered))
+	for i, name := range offered {
+		quoted[i] = strconv.Quote(name)
+	}
+	group := ""
+	if r.TLS.CurveID != 0 {
+		group = curveName(r.TLS.CurveID)
+	}
+	return fmt.Sprintf(`{"group":%q,"helloRetryRequest":%t,"supportedCurves":[%s]}`,
+		group, r.TLS.HelloRetryRequest, strings.Join(quoted, ","))
+}
+
+// Go's name for a group, or its code point for one Go doesn't name (the FFDHE groups).
+func curveName(curve tls.CurveID) string {
+	if name := curve.String(); !strings.HasPrefix(name, "CurveID(") {
+		return name
+	}
+	return fmt.Sprintf("0x%04x", uint16(curve))
 }
 
 func runDoH() {
 	certPEM := decodeEnvironment("DOH_CERT")
 	keyPEM := decodeEnvironment("DOH_KEY")
 	echConfigs := map[string][]byte{
-		greenName:     decodeEnvironment("ECH_GREEN_CONFIG_LIST"),
-		retryName:     decodeEnvironment("ECH_RETRY_STALE_CONFIG_LIST"),
-		disabledName:  decodeEnvironment("ECH_DISABLED_STALE_CONFIG_LIST"),
+		greenName:    decodeEnvironment("ECH_GREEN_CONFIG_LIST"),
+		retryName:    decodeEnvironment("ECH_RETRY_STALE_CONFIG_LIST"),
+		disabledName: decodeEnvironment("ECH_DISABLED_STALE_CONFIG_LIST"),
 	}
 	targetPort, err := strconv.Atoi(requiredEnvironment("TARGET_PORT"))
 	must(err)

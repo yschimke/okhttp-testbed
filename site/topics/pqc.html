@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Post-quantum TLS — OkHttp Testbed</title>
+<meta name="description" content="Post-quantum TLS key exchange (X25519MLKEM768) in the OkHttp testbed: what Android, the JDK and Conscrypt offer by default, by version, and what changes when named groups are set.">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../assets/style.css">
+</head>
+<body data-topic="pqc">
+
+<header class="site-header">
+  <div class="wrap">
+    <a class="site-title" href="../">OkHttp Testbed <span>status</span></a>
+    <nav class="site-nav">
+      <a href="../">Status</a>
+      <a href="ech.html">ECH</a>
+      <a href="dns.html">DNS</a>
+      <a href="tls.html">TLS</a>
+      <a href="pqc.html" aria-current="page">Post-quantum</a>
+      <a href="proxies.html">Proxies</a>
+      <a href="loom.html">Virtual threads</a>
+      <a href="test-servers.html">Test servers</a>
+      <a href="https://github.com/yschimke/okhttp-testbed">GitHub ↗</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <h1>Post-quantum TLS</h1>
+  <p class="lede">
+    Whether an OkHttp connection uses post-quantum key exchange is decided by the TLS provider
+    underneath it, not by OkHttp: no released OkHttp chooses named groups. So the question is what
+    each platform offers by default, from which version, and what happens when a caller asks for
+    more.
+  </p>
+  <p>
+    The group that matters is <strong>X25519MLKEM768</strong> (<code>0x11ec</code>,
+    <a href="https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/">draft-ietf-tls-ecdhe-mlkem</a>):
+    X25519 combined with ML-KEM-768, which browsers and CDNs already negotiate. Traffic recorded today
+    under a classical key exchange can be decrypted by whoever later has a large enough quantum
+    computer ("harvest now, decrypt later"); a hybrid key exchange closes that gap while staying at
+    least as strong as X25519 alone.
+  </p>
+
+  <section class="topic-evidence" aria-labelledby="current-results">
+    <h2 id="current-results">Current results</h2>
+    <div class="run-summary" id="topic-run-summary">Loading the latest post-quantum evidence…</div>
+    <div id="topic-results"></div>
+  </section>
+
+  <h2 id="defaults-by-version">Defaults by platform and version</h2>
+  <p>
+    What an OkHttp client with nothing configured offers in its ClientHello's
+    <code>supported_groups</code>, at each version where that changes. <em>Measured</em> means a
+    handshake against this repository's own servers, in CI or by hand; the live tables below are
+    the CI half of that and update every night.
+  </p>
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th>Platform</th><th>Version</th><th>Default offer, in order</th><th>Post-quantum by default</th><th>Can an app choose groups?</th><th>Source</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="suite">JVM (JSSE)</td>
+          <td class="mono">8</td>
+          <td class="mono">secp256r1, secp384r1, secp521r1, ffdhe2048–8192</td>
+          <td><span class="pill skipped">no</span></td>
+          <td>No (<code>jdk.tls.namedGroups</code> system property only)</td>
+          <td>Measured (CI)</td>
+        </tr>
+        <tr>
+          <td class="suite">JVM (JSSE)</td>
+          <td class="mono">11 – 19</td>
+          <td class="mono">x25519, secp256r1, secp384r1, secp521r1, x448, ffdhe…</td>
+          <td><span class="pill skipped">no</span></td>
+          <td>No (system property only)</td>
+          <td>Measured (CI: 11, 17); X25519 from <a href="https://openjdk.org/jeps/324">JEP 324</a></td>
+        </tr>
+        <tr>
+          <td class="suite">JVM (JSSE)</td>
+          <td class="mono">20 – 25.0.4</td>
+          <td class="mono">x25519, secp256r1, secp384r1, secp521r1, x448, ffdhe…</td>
+          <td><span class="pill skipped">no</span></td>
+          <td>Yes, <code>SSLParameters.setNamedGroups</code>, but X25519MLKEM768 is silently dropped</td>
+          <td>Measured (CI: 21; by hand: 24.0.2, 25.0.2)</td>
+        </tr>
+        <tr>
+          <td class="suite">JVM (JSSE)</td>
+          <td class="mono">25.0.5</td>
+          <td class="mono"><strong>X25519MLKEM768</strong>, x25519, secp256r1, secp384r1, secp521r1, x448, ffdhe…</td>
+          <td><span class="pill passed">yes</span></td>
+          <td>Yes</td>
+          <td>Measured (CI); <a href="https://www.oracle.com/java/technologies/javase/25-0-5-relnotes.html">25.0.5 release notes</a> (backport)</td>
+        </tr>
+        <tr>
+          <td class="suite">JVM (JSSE)</td>
+          <td class="mono">27</td>
+          <td class="mono"><strong>X25519MLKEM768</strong>, x25519, secp256r1, …</td>
+          <td><span class="pill passed">yes</span></td>
+          <td>Yes</td>
+          <td>Measured (by hand: 27.0.1; CI from this change); <a href="https://openjdk.org/jeps/527">JEP 527</a></td>
+        </tr>
+        <tr>
+          <td class="suite">Conscrypt</td>
+          <td class="mono">≤ 2.5</td>
+          <td class="mono">X25519, P-256, P-384</td>
+          <td><span class="pill skipped">no</span></td>
+          <td>No</td>
+          <td>Measured (by hand: 2.5.2)</td>
+        </tr>
+        <tr>
+          <td class="suite">Conscrypt</td>
+          <td class="mono">2.6</td>
+          <td class="mono">X25519, P-256, P-384</td>
+          <td><span class="pill skipped">no</span></td>
+          <td>Yes, <code>Conscrypt.setNamedGroups</code></td>
+          <td>Measured (by hand: 2.6.3)</td>
+        </tr>
+        <tr>
+          <td class="suite">Conscrypt</td>
+          <td class="mono">2.7.0 – 2.10.0</td>
+          <td class="mono"><strong>X25519MLKEM768</strong>, X25519, P-256, P-384</td>
+          <td><span class="pill passed">yes</span></td>
+          <td>Yes</td>
+          <td>Measured (by hand: 2.7.0, 2.8.0, 2.9.0, 2.10.0; CI: 2.9.0 on every JDK)</td>
+        </tr>
+        <tr>
+          <td class="suite">Android</td>
+          <td class="mono">≤ 9 (API ≤ 28)</td>
+          <td>No TLS 1.3, so no named group can carry a hybrid key share</td>
+          <td><span class="pill skipped">no</span></td>
+          <td>No</td>
+          <td>Platform documentation; measured below on API 21</td>
+        </tr>
+        <tr>
+          <td class="suite">Android</td>
+          <td class="mono">10 – 16 (API 29 – 36)</td>
+          <td>Set by the Conscrypt system module, which Google Play updates independently of the API level</td>
+          <td><span class="pill unknown">measuring</span></td>
+          <td>No public API (bundle Conscrypt to choose)</td>
+          <td>Measured below on API 30, 35, 36, with the module version</td>
+        </tr>
+        <tr>
+          <td class="suite">Android</td>
+          <td class="mono">17 (API 37)</td>
+          <td>Set by the Conscrypt system module</td>
+          <td><span class="pill unknown">measuring</span></td>
+          <td>Yes, <code>SSLParameters.setNamedGroups</code> (new in API 37)</td>
+          <td>Reports disagree on the default; measured below on API 37.1 and 37.2</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p>
+    <strong>Most exposed today:</strong> OkHttp on the JDK's own TLS from 8 to 21, and 25 before
+    25.0.5. None offer the hybrid by default, and JDK 21 — the LTS most services run — drops it even
+    when asked. Bundled Conscrypt 2.7+ and JDK 25.0.5+/27 are post-quantum with no change at all.
+  </p>
+
+  <h2 id="named-groups-by-platform">Named groups by platform</h2>
+  <p>
+    Measured each night on every JDK the container matrix runs and every Android emulator the
+    emulator matrix boots. Three configurations on the JVM: the provider's <strong>default</strong>,
+    <strong>Chrome's list</strong> (X25519MLKEM768, x25519, secp256r1, secp384r1 — what a pinned
+    <code>ConnectionSpec</code> would send), and a list led by a name <strong>no provider knows</strong>,
+    standing in for whatever is standardised next. Groups are set through a socket factory with
+    <code>SSLParameters.setNamedGroups</code> (Java 20+) or <code>Conscrypt.setNamedGroups</code>,
+    because no released OkHttp has the setting; lysine-dev/okhttp#9517 proposes it. Android rows are
+    the platform default only, against a server that accepts every group.
+  </p>
+  <ul>
+    <li><strong>Offered</strong> is the ClientHello's <code>supported_groups</code> as the server saw it, in Go's names (<code>CurveP256</code> is secp256r1; <code>0x0100</code>–<code>0x0104</code> are the FFDHE groups, <code>0x001e</code> is X448).</li>
+    <li><strong>Classical-only server</strong> accepts x25519 and the NIST curves. “Retried” means the first ClientHello had no key share it could use and the server sent a HelloRetryRequest: a round trip a post-quantum-first list must not cost.</li>
+    <li><strong>X25519MLKEM768-only server</strong> shows whether post-quantum key exchange is actually reached. Refusal is the correct answer for a classical offer.</li>
+  </ul>
+  <div id="named-groups"></div>
+
+  <h2>How the results are produced</h2>
+  <ul>
+    <li><code>PostQuantumTest</code>: a plain OkHttp client with <code>RESTRICTED_TLS</code> against a server that accepts only X25519MLKEM768. Non-gating; it turns green on the JDKs that offer the hybrid.</li>
+    <li><code>NamedGroupsTest</code> (gating): Conscrypt and JSSE offer exactly the configured groups, and a classical-only offer is refused by the post-quantum-only server.</li>
+    <li><code>NamedGroupsReportTest</code>: what pinning Chrome's list would cost on JSSE — a retry, or a failure on a name the JDK doesn't know.</li>
+    <li><code>NamedGroupsMatrixTest</code> and, on Android, <code>NamedGroupsDefaultsTest</code>: record the table above, asserting nothing.</li>
+  </ul>
+
+  <h2>Specifications</h2>
+  <div class="table-scroll">
+    <table>
+      <thead>
+        <tr><th>Document</th><th>Title</th><th>Why it matters here</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="mono"><a href="https://datatracker.ietf.org/doc/draft-ietf-tls-ecdhe-mlkem/">draft-ietf-tls-ecdhe-mlkem</a></td>
+          <td>Post-quantum hybrid ECDHE-MLKEM Key Agreement for TLS 1.3</td>
+          <td>Defines X25519MLKEM768, the group every provider here offers first once it offers one.</td>
+        </tr>
+        <tr>
+          <td class="mono"><a href="https://csrc.nist.gov/pubs/fips/203/final">FIPS 203</a></td>
+          <td>ML-KEM</td>
+          <td>The post-quantum half of the hybrid.</td>
+        </tr>
+        <tr>
+          <td class="mono"><a href="https://www.rfc-editor.org/rfc/rfc8446.html#section-4.2.7">RFC 8446 §4.2.7</a></td>
+          <td>TLS 1.3 <code>supported_groups</code></td>
+          <td>Where the offer lives, and why a missing key share costs a HelloRetryRequest.</td>
+        </tr>
+        <tr>
+          <td class="mono"><a href="https://openjdk.org/jeps/527">JEP 527</a></td>
+          <td>Post-Quantum Hybrid Key Exchange for TLS 1.3</td>
+          <td>The JDK change, in 27 and backported to 25.0.5.</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+</main>
+
+<footer class="site-footer">
+  <div class="wrap">
+    <span>OkHttp Testbed — Apache 2.0</span>
+    <a href="https://github.com/yschimke/okhttp-testbed">Repository</a>
+    <a href="https://github.com/square/okhttp">OkHttp</a>
+  </div>
+</footer>
+
+<script src="../assets/navigation.js"></script>
+<script src="../assets/topic-results.js"></script>
+</body>
+</html>

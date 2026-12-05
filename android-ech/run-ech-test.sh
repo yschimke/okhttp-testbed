@@ -246,6 +246,14 @@ run_suite() {
   else
     rm -f "$tls_policy_report"
   fi
+  local named_groups_report="$repository_root/android-ech/build/test-results/namedgroups-$class.json"
+  local named_groups_source
+  named_groups_source="$(find "$additional_results_dir" -type f -name namedgroups.json -print -quit 2>/dev/null || true)"
+  if [[ -n "$named_groups_source" ]]; then
+    cp "$named_groups_source" "$named_groups_report"
+  else
+    rm -f "$named_groups_report"
+  fi
   return $status
 }
 
@@ -275,6 +283,19 @@ run_suite CertificateTransparencyTest \
   -Pandroid.testInstrumentationRunnerArguments.ct=true \
   -Pandroid.testInstrumentationRunnerArguments.testbedApiLevel="${ANDROID_TESTBED_API_LEVEL:-}" \
   -Pandroid.testInstrumentationRunnerArguments.testbedArch="${ANDROID_TESTBED_ARCH:-}"
+
+# What this release offers in supported_groups by default, recorded for the status site's PQC
+# page. It asserts nothing, so a failure here is the run breaking, and like the public suite it
+# is recorded rather than allowed to stop the ECH suite below.
+named_groups_status=0
+run_suite NamedGroupsDefaultsTest \
+  -Pandroid.testInstrumentationRunnerArguments.namedGroups=true || named_groups_status=$?
+if [ "$named_groups_status" -eq "$no_results_status" ]; then
+  exit "$named_groups_status"
+fi
+if [ "$named_groups_status" -ne 0 ]; then
+  echo "NamedGroupsDefaultsTest failed; recorded, not fatal." >&2
+fi
 
 # The fixture suite is critical but reporting: a completed assertion failure is the ECH result the
 # status page exists to publish, and turns that page red without making the emulator workflow look
