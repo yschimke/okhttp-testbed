@@ -18,6 +18,7 @@ package okhttp.testbed.containers
 import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.isEqualTo
+import assertk.assertions.isIn
 import javax.net.ssl.SSLException
 import okhttp.testbed.containers.NamedGroupsFixture.Companion.CHROME_GROUPS
 import okhttp.testbed.containers.NamedGroupsFixture.Companion.SECP256R1
@@ -104,9 +105,10 @@ class NamedGroupsTest {
   fun jsseOffersOnlyTheConfiguredGroups() {
     val report = fixture.report(fixture.jsseClient(SECP256R1, X25519), TestServer.TLS13_PORT)
 
-    // Order too: the client's preference is the order it was configured in.
+    // Order too: the client's preference is the order it was configured in. Which of them is used
+    // is the server's choice, not the client's: JSSE sends a key share for both, and Go takes X25519.
     assertThat(report.offeredGroups(), name = "offered").containsExactly("CurveP256", "X25519")
-    assertThat(report.negotiatedGroup(), name = "negotiated").isEqualTo("CurveP256")
+    assertThat(report.negotiatedGroup(), name = "negotiated").isIn("CurveP256", "X25519")
   }
 
   @Test

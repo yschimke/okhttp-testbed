@@ -15,7 +15,10 @@
  */
 package okhttp.testbed.containers
 
+import java.security.KeyStore
 import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -49,6 +52,22 @@ class NamedGroupsFixture(
       .build()
   }
 
+  private val conscrypt by lazy { Conscrypt.newProvider() }
+
+  /**
+   * Conscrypt's own trust manager for the fixture CA. The JDK's can't be paired with a Conscrypt
+   * socket: in TLS 1.3 Conscrypt reports the server's auth type as `GENERIC`, which the JDK's
+   * end-entity checker rejects ("Unknown authType: GENERIC") for a certificate with key usage.
+   */
+  private val conscryptTrustManager: X509TrustManager by lazy {
+    val keyStore = KeyStore.getInstance(KeyStore.getDefaultType())
+    keyStore.load(null, null)
+    certificates.trustManager.acceptedIssuers.forEachIndexed { i, ca -> keyStore.setCertificateEntry("ca$i", ca) }
+    val factory = TrustManagerFactory.getInstance("PKIX", conscrypt)
+    factory.init(keyStore)
+    factory.trustManagers.single() as X509TrustManager
+  }
+
   /** A client on Conscrypt, which sets named groups on every JDK and offers X25519MLKEM768. */
   fun conscryptClient(vararg namedGroups: String): OkHttpClient {
     assumeTrue(Conscrypt.isAvailable(), "Conscrypt's native library is unavailable here")
@@ -76,17 +95,22 @@ class NamedGroupsFixture(
         }
 
         Provider.CONSCRYPT -> {
-          val sslContext = SSLContext.getInstance("TLS", Conscrypt.newProvider())
-          sslContext.init(null, arrayOf(certificates.trustManager), null)
+          val sslContext = SSLContext.getInstance("TLS", conscrypt)
+          sslContext.init(null, arrayOf(conscryptTrustManager), null)
           sslContext.socketFactory
         }
+      }
+    val trustManager =
+      when (provider) {
+        Provider.JSSE -> certificates.trustManager
+        Provider.CONSCRYPT -> conscryptTrustManager
       }
 
     return OkHttpClient
       .Builder()
       .sslSocketFactory(
         if (namedGroups != null) NamedGroupsSocketFactory(sslSocketFactory, namedGroups) else sslSocketFactory,
-        certificates.trustManager,
+        trustManager,
       ).build()
   }
 
