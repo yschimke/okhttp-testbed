@@ -218,7 +218,7 @@ By default this tests the OkHttp version pinned in `gradle/libs.versions.toml`. 
 another release, a release candidate, or a snapshot:
 
 ```
-./gradlew containers:test -PokhttpVersion=5.5.0-SNAPSHOT
+./gradlew containers:test -PokhttpVersion=5.6.0-SNAPSHOT
 ```
 
 Snapshots resolve from Sonatype; releases from Maven Central.
@@ -526,7 +526,7 @@ on every push and pull request, so the current Android implementation and log li
 covered; the scheduled matrix also exercises the next API 37 quarterly image. Its observation is
 published in the status page's **Revocation, pinning and CT** table alongside the JVM results.
 
-This suite tests **5.5.0-SNAPSHOT** by default, not the release the other suites pin, and
+This suite tests **5.6.0-SNAPSHOT** by default, not the release the other suites pin, and
 `libs.versions.toml` carries that as a separate `ech-okhttp` version. It has to: the suite
 needs `DnsOverHttps.Builder.includeServiceMetadata`, and no release has it — 5.4.0 resolves
 A and AAAA records only, so there is no HTTPS record to carry an ECH config list. Point it
@@ -563,7 +563,7 @@ hello. It exposes `Conscrypt.setEchConfigList(SSLSocket, byte[])`, and
 `network:echConscryptTest` runs the ECH cases against its published uber JAR:
 
 ```
-./gradlew network:echConscryptTest -PokhttpVersion=5.5.0-SNAPSHOT
+./gradlew network:echConscryptTest -PokhttpVersion=5.6.0-SNAPSHOT
 ```
 
 Two suites run under that task. `EchClientHelloTest` reads the bytes of the client hello
@@ -700,7 +700,7 @@ build step. The only generated files are `site/data/latest.json` and `site/data/
 finishes on `main`. Whichever triggered it, it collects the most recent artifact-bearing run
 of *all three* — so a container run finishing doesn't blank the ECH results, or the reverse —
 converts the JUnit XML with `site/tools/collect_results.py`, and deploys. Results are keyed by
-OkHttp version, so a suite from each workflow testing `5.5.0-SNAPSHOT` lands on one card.
+OkHttp version, so a suite from each workflow testing `5.6.0-SNAPSHOT` lands on one card.
 
 History is not committed: the workflow fetches `data/history.json` back off the deployed
 site, appends the snapshot it just built, and republishes — the deployed site is its own

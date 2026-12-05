@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       okhttpVersion:
-        description: 'OkHttp version under test (e.g. 5.5.0-SNAPSHOT)'
+        description: 'OkHttp version under test (e.g. 5.6.0-SNAPSHOT)'
         required: false
         type: string
 

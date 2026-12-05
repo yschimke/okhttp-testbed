@@ -31,7 +31,7 @@ Output is two files:
     <out>/history.json  a summary per collection, oldest first, capped
 
 Results are keyed by the OkHttp version under test, not by workflow: a container suite and
-an Android suite both testing 5.5.0-SNAPSHOT belong on one card, because comparing versions
+an Android suite both testing 5.6.0-SNAPSHOT belong on one card, because comparing versions
 is what this repository is for.
 
 The Gradle task a suite ran under decides whether its result gates. `test` failing means
