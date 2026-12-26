@@ -64,7 +64,7 @@ object Preflight {
   /**
    * Rewritten after each new probe rather than once at the end.
    *
-   * A JUnit lifecycle hook that fired at shutdown would be tidier, but it would also be the one
+   * A lifecycle hook that fired at shutdown would be tidier, but it would also be the one
    * thing that doesn't run when a suite dies badly — and the run where everything fell over is
    * the run whose endpoint states are worth having.
    */

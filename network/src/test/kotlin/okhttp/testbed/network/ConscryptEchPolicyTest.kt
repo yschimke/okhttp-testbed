@@ -17,6 +17,7 @@ package okhttp.testbed.network
 
 import assertk.assertThat
 import assertk.assertions.contains
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.ByteArrayInputStream
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -26,9 +27,9 @@ import java.nio.channels.SocketChannel
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.util.Base64
-import javax.net.ssl.SSLHandshakeException
-import javax.net.ssl.SSLEngine
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.X509ExtendedTrustManager
 import javax.net.ssl.X509TrustManager
@@ -36,7 +37,6 @@ import org.conscrypt.Conscrypt
 import org.conscrypt.DomainEncryptionMode
 import org.conscrypt.NetworkSecurityPolicy
 import org.conscrypt.metrics.CertificateTransparencyVerificationReason
-import org.junit.jupiter.api.Test
 import org.testcontainers.containers.GenericContainer
 import org.testcontainers.containers.wait.strategy.Wait
 import org.testcontainers.images.builder.ImageFromDockerfile
@@ -49,9 +49,8 @@ import org.testcontainers.images.builder.ImageFromDockerfile
  * involved. The configured trust manager deliberately extends [X509ExtendedTrustManager], since
  * that is the case the issue says loses the custom network security policy in a Conscrypt socket.
  */
-class ConscryptEchPolicyTest {
-  @Test
-  fun extendedTrustManagerPolicyAllowsEchOnEngineSocket() {
+val ConscryptEchPolicyTest by testSuite {
+  test("extendedTrustManagerPolicyAllowsEchOnEngineSocket") {
     withOrigin { origin ->
       val metadata = metadata(origin)
 
@@ -86,7 +85,7 @@ class ConscryptEchPolicyTest {
     }
   }
 
-  /**
+  /*
    * Reproduces issue #1561 with a stale synthetic config. On ECH rejection, the fixture presents
    * a certificate valid only for the public name. HTTPS endpoint verification must use that name
    * for the rejected-ECH connection; verifying the original inner name fails with a SAN mismatch.
@@ -94,8 +93,7 @@ class ConscryptEchPolicyTest {
    * This uses SSLEngine directly, as the reporter notes that the SSLContext socket-factory path
    * is affected by #1562 and therefore cannot isolate this issue.
    */
-  @Test
-  fun rejectedEchVerifiesCertificateForPublicName() {
+  test("rejectedEchVerifiesCertificateForPublicName") {
     withOrigin { origin ->
       val metadata = metadata(origin)
       val trustManager = conscryptTrustManager(metadata.required("CA_CERT"))
@@ -119,107 +117,105 @@ class ConscryptEchPolicyTest {
       }
     }
   }
+}
 
-  private fun withOrigin(block: (GenericContainer<Nothing>) -> Unit) {
-    val image =
-      ImageFromDockerfile("okhttp/testbed-ech-conscrypt:local", false)
-        .withFileFromClasspath("Dockerfile", "ech-fixture/Dockerfile")
-        .withFileFromClasspath("main.go", "ech-fixture/main.go")
-        .withFileFromClasspath("ct-fixture-ca.pem", "ech-fixture/ct-fixture-ca.pem")
-        .withFileFromClasspath("ct-fixture-ca-key.pem", "ech-fixture/ct-fixture-ca-key.pem")
-    val origin = GenericContainer<Nothing>(image)
-    origin.withCommand("target")
-    origin.withExposedPorts(CONTROL_PORT, TLS_PORT)
-    origin.waitingFor(Wait.forHttp("/health").forPort(CONTROL_PORT))
-    origin.start()
-    try {
-      block(origin)
-    } finally {
-      origin.stop()
-    }
-  }
-
-  private fun metadata(origin: GenericContainer<Nothing>): Map<String, ByteArray> =
-    URL("http://${origin.host}:${origin.getMappedPort(CONTROL_PORT)}/metadata")
-      .readText()
-      .lines()
-      .filter(String::isNotBlank)
-      .associate { line ->
-        val (key, value) = line.split('=', limit = 2)
-        key to Base64.getDecoder().decode(value)
-      }
-
-  private fun doHandshake(
-    engine: javax.net.ssl.SSLEngine,
-    channel: SocketChannel,
-  ) {
-    val networkIn = ByteBuffer.allocateDirect(64 * 1024)
-    val networkOut = ByteBuffer.allocateDirect(64 * 1024)
-    val empty = ByteBuffer.allocateDirect(0)
-    while (true) {
-      when (engine.handshakeStatus.toString()) {
-        "NEED_TASK" -> {
-          while (true) {
-            val task = engine.delegatedTask ?: break
-            task.run()
-          }
-        }
-        "NEED_WRAP" -> {
-          networkOut.clear()
-          engine.wrap(empty, networkOut)
-          networkOut.flip()
-          while (networkOut.hasRemaining()) channel.write(networkOut)
-        }
-        "NEED_UNWRAP" -> {
-          networkIn.flip()
-          val result = engine.unwrap(networkIn, empty)
-          networkIn.compact()
-          when (result.status) {
-            javax.net.ssl.SSLEngineResult.Status.BUFFER_UNDERFLOW -> {
-              if (channel.read(networkIn) == -1) throw SSLHandshakeException("peer closed during handshake")
-            }
-            javax.net.ssl.SSLEngineResult.Status.CLOSED -> {
-              throw SSLHandshakeException("peer closed during handshake")
-            }
-            else -> Unit
-          }
-        }
-        "NEED_UNWRAP_AGAIN" -> {
-          networkIn.flip()
-          engine.unwrap(networkIn, empty)
-          networkIn.compact()
-        }
-        "FINISHED", "NOT_HANDSHAKING" -> return
-        else -> throw IllegalStateException("Unexpected handshake status ${engine.handshakeStatus}")
-      }
-    }
-  }
-
-  private fun conscryptTrustManager(caPem: ByteArray): X509TrustManager {
-    val certificate =
-      CertificateFactory
-        .getInstance("X.509")
-        .generateCertificate(ByteArrayInputStream(caPem))
-    val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
-      load(null)
-      setCertificateEntry("ech-test-fixture", certificate)
-    }
-    return javax.net.ssl.TrustManagerFactory
-      .getInstance("PKIX", Conscrypt.newProvider())
-      .apply { init(keyStore) }
-      .trustManagers
-      .filterIsInstance<X509TrustManager>()
-      .single()
-  }
-
-  private fun Map<String, ByteArray>.required(key: String): ByteArray =
-    requireNotNull(this[key]) { "ECH fixture metadata missing $key" }
-
-  private companion object {
-    const val CONTROL_PORT = 8080
-    const val TLS_PORT = 8443
+private fun withOrigin(block: (GenericContainer<Nothing>) -> Unit) {
+  val image =
+    ImageFromDockerfile("okhttp/testbed-ech-conscrypt:local", false)
+      .withFileFromClasspath("Dockerfile", "ech-fixture/Dockerfile")
+      .withFileFromClasspath("main.go", "ech-fixture/main.go")
+      .withFileFromClasspath("ct-fixture-ca.pem", "ech-fixture/ct-fixture-ca.pem")
+      .withFileFromClasspath("ct-fixture-ca-key.pem", "ech-fixture/ct-fixture-ca-key.pem")
+  val origin = GenericContainer<Nothing>(image)
+  origin.withCommand("target")
+  origin.withExposedPorts(CONTROL_PORT, TLS_PORT)
+  origin.waitingFor(Wait.forHttp("/health").forPort(CONTROL_PORT))
+  origin.start()
+  try {
+    block(origin)
+  } finally {
+    origin.stop()
   }
 }
+
+private fun metadata(origin: GenericContainer<Nothing>): Map<String, ByteArray> =
+  URL("http://${origin.host}:${origin.getMappedPort(CONTROL_PORT)}/metadata")
+    .readText()
+    .lines()
+    .filter(String::isNotBlank)
+    .associate { line ->
+      val (key, value) = line.split('=', limit = 2)
+      key to Base64.getDecoder().decode(value)
+    }
+
+private fun doHandshake(
+  engine: javax.net.ssl.SSLEngine,
+  channel: SocketChannel,
+) {
+  val networkIn = ByteBuffer.allocateDirect(64 * 1024)
+  val networkOut = ByteBuffer.allocateDirect(64 * 1024)
+  val empty = ByteBuffer.allocateDirect(0)
+  while (true) {
+    when (engine.handshakeStatus.toString()) {
+      "NEED_TASK" -> {
+        while (true) {
+          val task = engine.delegatedTask ?: break
+          task.run()
+        }
+      }
+      "NEED_WRAP" -> {
+        networkOut.clear()
+        engine.wrap(empty, networkOut)
+        networkOut.flip()
+        while (networkOut.hasRemaining()) channel.write(networkOut)
+      }
+      "NEED_UNWRAP" -> {
+        networkIn.flip()
+        val result = engine.unwrap(networkIn, empty)
+        networkIn.compact()
+        when (result.status) {
+          javax.net.ssl.SSLEngineResult.Status.BUFFER_UNDERFLOW -> {
+            if (channel.read(networkIn) == -1) throw SSLHandshakeException("peer closed during handshake")
+          }
+          javax.net.ssl.SSLEngineResult.Status.CLOSED -> {
+            throw SSLHandshakeException("peer closed during handshake")
+          }
+          else -> Unit
+        }
+      }
+      "NEED_UNWRAP_AGAIN" -> {
+        networkIn.flip()
+        engine.unwrap(networkIn, empty)
+        networkIn.compact()
+      }
+      "FINISHED", "NOT_HANDSHAKING" -> return
+      else -> throw IllegalStateException("Unexpected handshake status ${engine.handshakeStatus}")
+    }
+  }
+}
+
+private fun conscryptTrustManager(caPem: ByteArray): X509TrustManager {
+  val certificate =
+    CertificateFactory
+      .getInstance("X.509")
+      .generateCertificate(ByteArrayInputStream(caPem))
+  val keyStore = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+    load(null)
+    setCertificateEntry("ech-test-fixture", certificate)
+  }
+  return javax.net.ssl.TrustManagerFactory
+    .getInstance("PKIX", Conscrypt.newProvider())
+    .apply { init(keyStore) }
+    .trustManagers
+    .filterIsInstance<X509TrustManager>()
+    .single()
+}
+
+private fun Map<String, ByteArray>.required(key: String): ByteArray =
+  requireNotNull(this[key]) { "ECH fixture metadata missing $key" }
+
+private const val CONTROL_PORT = 8080
+private const val TLS_PORT = 8443
 
 /** Extended trust-manager shape plus the same policy hook supplied by Android's platform. */
 class ExtendedEchPolicyTrustManager(

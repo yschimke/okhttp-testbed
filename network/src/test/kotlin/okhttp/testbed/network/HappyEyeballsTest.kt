@@ -19,6 +19,7 @@ import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isLessThan
 import assertk.assertions.isTrue
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -31,8 +32,6 @@ import java.time.Duration
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.api.Test
 
 /**
  * Racing addresses, against addresses that really do not answer.
@@ -50,16 +49,15 @@ import org.junit.jupiter.api.Test
  * IPv6 is the half that cannot be tested where this runs. GitHub-hosted runners have no IPv6, so
  * the v6 cases skip with the reason recorded rather than failing or, worse, passing vacuously.
  */
-class HappyEyeballsTest {
-  /**
+val HappyEyeballsTest by testSuite {
+  /*
    * A dead first address costs a delay, not the connection.
    *
    * The blackhole is `192.0.2.1` from RFC 5737's TEST-NET-1, reserved for documentation and
    * routed nowhere. Ordering it first is the whole test: without racing, this is a connection
    * that waits out the connect timeout and then succeeds — or gives up.
    */
-  @Test
-  fun anUnreachableFirstAddressDoesNotStopTheConnection() {
+  test("anUnreachableFirstAddressDoesNotStopTheConnection") {
     val reachable = addressFor(Endpoint.GOOGLE.server)
 
     val client =
@@ -85,15 +83,14 @@ class HappyEyeballsTest {
     assertThat(elapsed, name = "time to connect past a blackholed address").isLessThan(CONNECT_TIMEOUT)
   }
 
-  /**
+  /*
    * With nowhere to go, the failure is a failure — and it is the connection that failed.
    *
    * The counterpart to the case above: racing must not turn "no address worked" into a hang, and
    * the exception has to name a connection problem rather than a name that did not resolve, since
    * the name resolved perfectly well.
    */
-  @Test
-  fun everyAddressUnreachableFailsRatherThanHanging() {
+  test("everyAddressUnreachableFailsRatherThanHanging") {
     val client =
       OkHttpClient
         .Builder()
@@ -126,14 +123,13 @@ class HappyEyeballsTest {
     assertThat(elapsed, name = "time to give up on two addresses").isLessThan(CONNECT_TIMEOUT.plus(RACE_MARGIN))
   }
 
-  /**
+  /*
    * A genuinely dual-stack name connects on a network with only one of the stacks.
    *
    * `ds.test-ipv6.com` publishes both families, and this runner has only v4. The address family
    * that cannot work has to be raced past rather than picked and waited on.
    */
-  @Test
-  fun aDualStackNameConnectsWithoutIpv6() {
+  test("aDualStackNameConnectsWithoutIpv6") {
     assumeAvailable(Endpoint.TEST_IPV6)
     assumeTrue(!hasIpv6()) { "this runner has IPv6; the v4-only case cannot be tested here" }
 
@@ -149,7 +145,7 @@ class HappyEyeballsTest {
       }
   }
 
-  /**
+  /*
    * The other half of the dual-stack check, where IPv6 really is available.
    *
    * Pinning the AAAA answers prevents a working v4 route from making this pass. GitHub-hosted
@@ -159,8 +155,7 @@ class HappyEyeballsTest {
    * This uses the dual-stack name, rather than the v6-only name below, so both halves exercise the
    * same DNS identity and differ only in the usable address family.
    */
-  @Test
-  fun aDualStackNameConnectsUsingIpv6() {
+  test("aDualStackNameConnectsUsingIpv6") {
     assumeAvailable(Endpoint.TEST_IPV6)
     assumeTrue(hasIpv6()) { "this runner has no working IPv6 route" }
 
@@ -180,15 +175,14 @@ class HappyEyeballsTest {
       }
   }
 
-  /**
+  /*
    * A v6-only name fails promptly on a runner without v6.
    *
    * Depending on where the absence is discovered this is either an `UnknownHostException` or a
    * socket connection failure such as `ConnectException`/`NoRouteToHostException`. It must not
    * consume the full connection timeout: there is no alternative address to wait for.
    */
-  @Test
-  fun aV6OnlyNameFailsPromptlyWithoutV6() {
+  test("aV6OnlyNameFailsPromptlyWithoutV6") {
     assumeAvailable(Endpoint.TEST_IPV6)
     assumeTrue(!hasIpv6()) { "this runner has working IPv6; the no-v6 failure cannot be tested here" }
 
@@ -217,45 +211,38 @@ class HappyEyeballsTest {
     ).isTrue()
     assertThat(elapsed, name = "time to reject a v6-only name without v6").isLessThan(CONNECT_TIMEOUT)
   }
-
-  private fun pinned(vararg addresses: InetAddress) =
-    object : Dns {
-      override fun lookup(hostname: String): List<InetAddress> = addresses.toList()
-    }
-
-  private fun addressFor(hostname: String): InetAddress {
-    assumeAvailable(Endpoint.GOOGLE)
-    val addresses = Dns.SYSTEM.lookup(hostname)
-    return addresses.firstOrNull { it.address.size == 4 } ?: addresses.first()
-  }
-
-  /** Whether this machine can actually route v6, rather than whether DNS returned an AAAA. */
-  private fun hasIpv6(): Boolean =
-    try {
-      val address = Dns.SYSTEM.lookup(V6_ONLY).firstOrNull { it.address.size == 16 } ?: return false
-      Socket().use { socket ->
-        socket.connect(InetSocketAddress(address, 443), IPV6_PROBE_TIMEOUT.toMillis().toInt())
-      }
-      true
-    } catch (e: IOException) {
-      false
-    }
-
-  private fun assumeAvailable(endpoint: Endpoint) {
-    val result = Preflight.check(endpoint)
-    assumeTrue(result.up) { "${endpoint.server} is unavailable: ${result.detail}" }
-  }
-
-  private companion object {
-    /** RFC 5737 TEST-NET-1: reserved for documentation, and routed nowhere. */
-    const val BLACKHOLE = "192.0.2.1"
-    const val BLACKHOLE_TWO = "192.0.2.2"
-
-    const val DUAL_STACK = "ds.test-ipv6.com"
-    const val V6_ONLY = "ipv6.test-ipv6.com"
-
-    val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(10)
-    val IPV6_PROBE_TIMEOUT: Duration = Duration.ofSeconds(2)
-    val RACE_MARGIN: Duration = Duration.ofSeconds(2)
-  }
 }
+
+private fun pinned(vararg addresses: InetAddress) =
+  object : Dns {
+    override fun lookup(hostname: String): List<InetAddress> = addresses.toList()
+  }
+
+private fun addressFor(hostname: String): InetAddress {
+  assumeAvailable(Endpoint.GOOGLE)
+  val addresses = Dns.SYSTEM.lookup(hostname)
+  return addresses.firstOrNull { it.address.size == 4 } ?: addresses.first()
+}
+
+/** Whether this machine can actually route v6, rather than whether DNS returned an AAAA. */
+private fun hasIpv6(): Boolean =
+  try {
+    val address = Dns.SYSTEM.lookup(V6_ONLY).firstOrNull { it.address.size == 16 } ?: return false
+    Socket().use { socket ->
+      socket.connect(InetSocketAddress(address, 443), IPV6_PROBE_TIMEOUT.toMillis().toInt())
+    }
+    true
+  } catch (e: IOException) {
+    false
+  }
+
+/** RFC 5737 TEST-NET-1: reserved for documentation, and routed nowhere. */
+private const val BLACKHOLE = "192.0.2.1"
+private const val BLACKHOLE_TWO = "192.0.2.2"
+
+private const val DUAL_STACK = "ds.test-ipv6.com"
+private const val V6_ONLY = "ipv6.test-ipv6.com"
+
+private val CONNECT_TIMEOUT: Duration = Duration.ofSeconds(10)
+private val IPV6_PROBE_TIMEOUT: Duration = Duration.ofSeconds(2)
+private val RACE_MARGIN: Duration = Duration.ofSeconds(2)

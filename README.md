@@ -230,8 +230,7 @@ Every suite in `network` therefore declares what it depends on, and the dependen
 before the assertions run:
 
 ```kotlin
-@RequiresEndpoint(Endpoint.CLOUDFLARE_SNI, Endpoint.CLOUDFLARE_DNS)
-class SniOverrideTest {
+val SniOverrideTest by testSuite(testConfig = TestConfig.requires(Endpoint.CLOUDFLARE_SNI, Endpoint.CLOUDFLARE_DNS)) {
 ```
 
 If the probe fails the test is **skipped**, with the reason attached, rather than failed. If
@@ -252,7 +251,7 @@ Each probe runs once per JVM and the results are written to
 reachable" is read back out of the published history, so "the DNS suite is amber" can be read
 against "Quad9 has been unreachable for three days".
 
-Adding a suite means adding its server to `Endpoint` and annotating the class. Declare what
+Adding a suite means adding its server to `Endpoint` and naming it in `requires`. Declare what
 the test *depends on*, not everything it touches.
 
 The handshake OkHttp offers

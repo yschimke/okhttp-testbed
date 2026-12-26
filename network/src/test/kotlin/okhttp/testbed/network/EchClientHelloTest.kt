@@ -18,6 +18,7 @@ package okhttp.testbed.network
 import assertk.assertThat
 import assertk.assertions.isFalse
 import assertk.assertions.isTrue
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.OutputStream
@@ -27,8 +28,6 @@ import java.net.Socket
 import java.security.SecureRandom
 import javax.net.ssl.SSLSocket
 import kotlin.concurrent.thread
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.api.Test
 
 /**
  * Reads the client hello Conscrypt actually sends, and checks that the name is not in it.
@@ -46,9 +45,8 @@ import org.junit.jupiter.api.Test
  * a rejected config means a client hello with no ECH in it, which is exactly the failure this
  * would otherwise miss.
  */
-class EchClientHelloTest {
-  @Test
-  fun theNameIsNotSentInTheClear() {
+val EchClientHelloTest by testSuite {
+  test("theNameIsNotSentInTheClear") {
     assumeTrue(ConscryptEch.isSupported) {
       "requires Conscrypt 2.7.0 with ECH support on this platform."
     }
@@ -82,89 +80,87 @@ class EchClientHelloTest {
     assertThat(clientHello.containsBytes(PUBLIC_NAME.toByteArray(Charsets.US_ASCII))).isTrue()
     assertThat(clientHello.containsBytes(INNER_NAME.toByteArray(Charsets.US_ASCII))).isFalse()
   }
+}
 
-  /** Runs [connect] against a socket that accepts once, reads the first flight, and closes. */
-  private fun captureClientHello(connect: (ServerSocket) -> Unit): ByteArray {
-    ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
-      var captured = ByteArray(0)
-      val accepter =
-        thread {
-          try {
-            server.accept().use { accepted ->
-              val buffer = ByteArray(16 * 1024)
-              val read = accepted.getInputStream().read(buffer)
-              if (read > 0) captured = buffer.copyOf(read)
-            }
-          } catch (_: IOException) {
+/** Runs [connect] against a socket that accepts once, reads the first flight, and closes. */
+private fun captureClientHello(connect: (ServerSocket) -> Unit): ByteArray {
+  ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+    var captured = ByteArray(0)
+    val accepter =
+      thread {
+        try {
+          server.accept().use { accepted ->
+            val buffer = ByteArray(16 * 1024)
+            val read = accepted.getInputStream().read(buffer)
+            if (read > 0) captured = buffer.copyOf(read)
           }
+        } catch (_: IOException) {
         }
+      }
 
-      connect(server)
-      accepter.join(5_000)
-      return captured
-    }
-  }
-
-  private fun ByteArray.containsBytes(needle: ByteArray): Boolean =
-    (0..size - needle.size).any { start ->
-      needle.indices.all { this[start + it] == needle[it] }
-    }
-
-  /**
-   * An `ECHConfigList` for [publicName], from RFC 9849 section 4.
-   *
-   * ```
-   * ECHConfigList   uint16 length, then ECHConfig*
-   * ECHConfig       uint16 version, uint16 length, ECHConfigContents
-   * ```
-   */
-  private fun echConfigList(publicName: String): ByteArray {
-    val publicKey = ByteArray(32).also(SecureRandom()::nextBytes)
-
-    val contents =
-      ByteArrayOutputStream().apply {
-        write(CONFIG_ID)
-        writeShort(KEM_X25519_HKDF_SHA256)
-        writeShort(publicKey.size)
-        write(publicKey)
-        writeShort(4) // cipher_suites, one suite of two uint16s.
-        writeShort(KDF_HKDF_SHA256)
-        writeShort(AEAD_AES_128_GCM)
-        write(MAXIMUM_NAME_LENGTH)
-        val name = publicName.toByteArray(Charsets.US_ASCII)
-        write(name.size)
-        write(name)
-        writeShort(0) // No extensions.
-      }.toByteArray()
-
-    val config =
-      ByteArrayOutputStream().apply {
-        writeShort(ECH_CONFIG_VERSION)
-        writeShort(contents.size)
-        write(contents)
-      }.toByteArray()
-
-    return ByteArrayOutputStream().apply {
-      writeShort(config.size)
-      write(config)
-    }.toByteArray()
-  }
-
-  private fun OutputStream.writeShort(value: Int) {
-    write((value ushr 8) and 0xff)
-    write(value and 0xff)
-  }
-
-  private companion object {
-    /** Neither name is resolved or connected to; they only have to be distinguishable. */
-    private const val PUBLIC_NAME = "public.example.com"
-    private const val INNER_NAME = "secret.example.com"
-
-    private const val ECH_CONFIG_VERSION = 0xfe0d
-    private const val CONFIG_ID = 42
-    private const val KEM_X25519_HKDF_SHA256 = 0x0020
-    private const val KDF_HKDF_SHA256 = 0x0001
-    private const val AEAD_AES_128_GCM = 0x0001
-    private const val MAXIMUM_NAME_LENGTH = 64
+    connect(server)
+    accepter.join(5_000)
+    return captured
   }
 }
+
+private fun ByteArray.containsBytes(needle: ByteArray): Boolean =
+  (0..size - needle.size).any { start ->
+    needle.indices.all { this[start + it] == needle[it] }
+  }
+
+/**
+ * An `ECHConfigList` for [publicName], from RFC 9849 section 4.
+ *
+ * ```
+ * ECHConfigList   uint16 length, then ECHConfig*
+ * ECHConfig       uint16 version, uint16 length, ECHConfigContents
+ * ```
+ */
+private fun echConfigList(publicName: String): ByteArray {
+  val publicKey = ByteArray(32).also(SecureRandom()::nextBytes)
+
+  val contents =
+    ByteArrayOutputStream().apply {
+      write(CONFIG_ID)
+      writeShort(KEM_X25519_HKDF_SHA256)
+      writeShort(publicKey.size)
+      write(publicKey)
+      writeShort(4) // cipher_suites, one suite of two uint16s.
+      writeShort(KDF_HKDF_SHA256)
+      writeShort(AEAD_AES_128_GCM)
+      write(MAXIMUM_NAME_LENGTH)
+      val name = publicName.toByteArray(Charsets.US_ASCII)
+      write(name.size)
+      write(name)
+      writeShort(0) // No extensions.
+    }.toByteArray()
+
+  val config =
+    ByteArrayOutputStream().apply {
+      writeShort(ECH_CONFIG_VERSION)
+      writeShort(contents.size)
+      write(contents)
+    }.toByteArray()
+
+  return ByteArrayOutputStream().apply {
+    writeShort(config.size)
+    write(config)
+  }.toByteArray()
+}
+
+private fun OutputStream.writeShort(value: Int) {
+  write((value ushr 8) and 0xff)
+  write(value and 0xff)
+}
+
+/** Neither name is resolved or connected to; they only have to be distinguishable. */
+private const val PUBLIC_NAME = "public.example.com"
+private const val INNER_NAME = "secret.example.com"
+
+private const val ECH_CONFIG_VERSION = 0xfe0d
+private const val CONFIG_ID = 42
+private const val KEM_X25519_HKDF_SHA256 = 0x0020
+private const val KDF_HKDF_SHA256 = 0x0001
+private const val AEAD_AES_128_GCM = 0x0001
+private const val MAXIMUM_NAME_LENGTH = 64

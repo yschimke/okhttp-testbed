@@ -6,19 +6,6 @@
   "platformAutomerge": false,
   "packageRules": [
     {
-      "description": "Keep the JVM test suites on JUnit 5. JUnit 6 requires Java 17+, so it is not a drop-in upgrade here.",
-      "matchManagers": [
-        "gradle"
-      ],
-      "matchPackageNames": [
-        "org.junit:junit-bom",
-        "org.junit.jupiter:{/,}**",
-        "org.junit.platform:{/,}**",
-        "org.junit.vintage:{/,}**"
-      ],
-      "allowedVersions": "<6"
-    },
-    {
       "description": "Move the Docker Compose image and JVM container-test pin together; checkImagePins rejects drift.",
       "matchPackageNames": [
         "ghcr.io/mccutchen/go-httpbin"

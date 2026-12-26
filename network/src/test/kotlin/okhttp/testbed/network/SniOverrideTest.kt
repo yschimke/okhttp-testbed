@@ -18,6 +18,8 @@ package okhttp.testbed.network
 import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.isEqualTo
+import de.infix.testBalloon.framework.core.TestConfig
+import de.infix.testBalloon.framework.core.testSuite
 import java.security.cert.X509Certificate
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SNIServerName
@@ -27,7 +29,6 @@ import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import org.junit.jupiter.api.Test
 
 /**
  * Confirms the two ways of reaching a host under a name other than the one in the URL: overriding
@@ -39,16 +40,9 @@ import org.junit.jupiter.api.Test
  *
  * Ported from OkHttp's `android-test`, where it ran as a `Remote` test.
  */
-@RequiresEndpoint(Endpoint.CLOUDFLARE_SNI, Endpoint.CLOUDFLARE_DNS)
-class SniOverrideTest {
-  private var client =
-    OkHttpClient
-      .Builder()
-      .build()
-
-  @Test
-  fun getWithCustomSocketFactory() {
-    class CustomSSLSocketFactory(
+val SniOverrideTest by testSuite(testConfig = TestConfig.requires(Endpoint.CLOUDFLARE_SNI, Endpoint.CLOUDFLARE_DNS)) {
+  test("getWithCustomSocketFactory") {
+    class SniSocketFactory(
       delegate: SSLSocketFactory,
     ) : DelegatingSSLSocketFactory(delegate) {
       override fun configureSocket(sslSocket: SSLSocket): SSLSocket {
@@ -60,10 +54,11 @@ class SniOverrideTest {
       }
     }
 
-    client =
-      client
+    val defaults = OkHttpClient()
+    val client =
+      defaults
         .newBuilder()
-        .sslSocketFactory(CustomSSLSocketFactory(client.sslSocketFactory), client.x509TrustManager!!)
+        .sslSocketFactory(SniSocketFactory(defaults.sslSocketFactory), defaults.x509TrustManager!!)
         .hostnameVerifier { hostname, session ->
           println("hostname: $hostname peerHost: ${session.peerHost}")
           try {
@@ -93,11 +88,10 @@ class SniOverrideTest {
     }
   }
 
-  @Test
-  fun getWithDns() {
-    client =
-      client
-        .newBuilder()
+  test("getWithDns") {
+    val client =
+      OkHttpClient
+        .Builder()
         .dns {
           Dns.SYSTEM.lookup("sni.cloudflaressl.com")
         }.build()
@@ -113,8 +107,6 @@ class SniOverrideTest {
       assertThat(response.body.string()).contains("h=$HOST")
     }
   }
-
-  companion object {
-    private const val HOST = "cloudflare-dns.com"
-  }
 }
+
+private const val HOST = "cloudflare-dns.com"

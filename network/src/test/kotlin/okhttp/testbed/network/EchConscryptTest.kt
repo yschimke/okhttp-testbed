@@ -19,13 +19,12 @@ import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.doesNotContain
 import assertk.assertions.isNotNull
+import de.infix.testBalloon.framework.core.TestConfig
+import de.infix.testBalloon.framework.core.testSuite
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.dnsoverhttps.DnsOverHttps
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.api.BeforeEach
-import org.junit.jupiter.api.Test
 
 /**
  * The same servers [EchTest] calls, reached through Conscrypt 2.7.0 instead of through the JDK's
@@ -47,14 +46,87 @@ import org.junit.jupiter.api.Test
  *
  * Conscrypt 2.7.0 is consumed from Maven Central like the other test dependencies.
  */
-@RequiresEndpoint(Endpoint.CLOUDFLARE_DOH)
-class EchConscryptTest {
-  private lateinit var client: OkHttpClient
-  private lateinit var dns: EchRecordingDns
-  private lateinit var socketFactory: EchSocketFactory
+val EchConscryptTest by testSuite(testConfig = TestConfig.requires(Endpoint.CLOUDFLARE_DOH)) {
+  testFixture { ConscryptEchClient() } asContextForEach {
+    test("cloudflareAcceptsAnEncryptedClientHello", testConfig = TestConfig.requires(Endpoint.CLOUDFLARE_ECH)) {
+      // Also exercises that the configured ECH policy reaches Conscrypt's engine socket; see
+      // https://github.com/google/conscrypt/issues/1562.
+      val body = get("https://cloudflare-ech.com/cdn-cgi/trace")
+      record("cloudflareAcceptsAnEncryptedClientHello", "cloudflare-ech.com")
 
-  @BeforeEach
-  fun setUp() {
+      assertThat(socketFactory.encryptedHostnames).contains("cloudflare-ech.com")
+      assertThat(body).contains("sni=encrypted")
+    }
+
+    test("tlsEchDevAcceptsAnEncryptedClientHello", testConfig = TestConfig.requires(Endpoint.TLS_ECH_DEV)) {
+      val body = get("https://tls-ech.dev/")
+      record("tlsEchDevAcceptsAnEncryptedClientHello", "tls-ech.dev")
+
+      assertThat(socketFactory.encryptedHostnames).contains("tls-ech.dev")
+
+      // Only the heading identifies the server we reached; every page links to all of the others.
+      assertThat(body).contains("<h1>tls-ech.dev</h1>")
+      assertThat(body).contains("You are using ECH")
+      assertThat(body).doesNotContain("not using ECH")
+    }
+
+    test("defoIeAcceptsAnEncryptedClientHello", testConfig = TestConfig.requires(Endpoint.DEFO_IE)) {
+      val body = get("https://defo.ie/ech-check.php")
+      record("defoIeAcceptsAnEncryptedClientHello", "defo.ie")
+
+      assertThat(socketFactory.encryptedHostnames).contains("defo.ie")
+      assertThat(body).contains("SSL_ECH_STATUS: SUCCESS")
+    }
+
+    /*
+     * FotMob doesn't expose a response marker for ECH. These checks are conditional on the
+     * hostname publishing an ECHConfigList: if it does, we verify OkHttp discovers that HTTPS
+     * record and Conscrypt receives the config before the TLS connection is made. The response
+     * itself is only a reachability check and does not claim that the server accepted ECH.
+     */
+    test("fotmobWebIsReachableWhenItAdvertisesEch", testConfig = TestConfig.requires(Endpoint.FOTMOB_WEB)) {
+      checkFotmobEch("www.fotmob.com", "https://www.fotmob.com/")
+    }
+
+    test("fotmobApiIsReachableWhenItAdvertisesEch", testConfig = TestConfig.requires(Endpoint.FOTMOB_API)) {
+      checkFotmobEch("api.fotmob.com", "https://api.fotmob.com/")
+    }
+
+    /*
+     * TLS 1.2 cannot carry ECH, and this name publishes no config list. A complete client retries
+     * after its GREASE ECH is rejected and still connects; OpenJDK Conscrypt currently discards
+     * the retry data, so the reporting layer records that failure as an expected limitation.
+     */
+    test("tls12IsReachedWithoutEch", testConfig = TestConfig.requires(Endpoint.TLS_ECH_DEV)) {
+      val body = get("https://tls12.tls-ech.dev/")
+      record("tls12IsReachedWithoutEch", "tls12.tls-ech.dev")
+
+      assertThat(body).contains("<h1>tls12.tls-ech.dev</h1>")
+      assertThat(body).contains("You are not using ECH")
+      assertThat(body).doesNotContain("You are using ECH")
+    }
+
+    /*
+     * The config list still has to reach OkHttp for any of this to be OkHttp's ECH rather than the
+     * suite's. This asserts the half that already works, on the same connection as the rest.
+     */
+    test("okHttpResolvesTheConfigListFromDns", testConfig = TestConfig.requires(Endpoint.CLOUDFLARE_ECH)) {
+      get("https://cloudflare-ech.com/cdn-cgi/trace")
+      record("okHttpResolvesTheConfigListFromDns", "cloudflare-ech.com")
+
+      assertThat(dns["cloudflare-ech.com"]).isNotNull()
+    }
+  }
+}
+
+/** OkHttp on Conscrypt, with the config lists it resolved and the hostnames they were used for. */
+private class ConscryptEchClient {
+  val dns: EchRecordingDns
+  val socketFactory: EchSocketFactory
+
+  private val client: OkHttpClient
+
+  init {
     assumeTrue(ConscryptEch.isSupported) {
       "requires Conscrypt 2.7.0 with ECH support on this platform."
     }
@@ -90,93 +162,10 @@ class EchConscryptTest {
         .build()
   }
 
-  @Test
-  @RequiresEndpoint(Endpoint.CLOUDFLARE_ECH)
-  fun cloudflareAcceptsAnEncryptedClientHello() {
-    // Also exercises that the configured ECH policy reaches Conscrypt's engine socket; see
-    // https://github.com/google/conscrypt/issues/1562.
-    val body = get("https://cloudflare-ech.com/cdn-cgi/trace")
-    record("cloudflareAcceptsAnEncryptedClientHello", "cloudflare-ech.com")
-
-    assertThat(socketFactory.encryptedHostnames).contains("cloudflare-ech.com")
-    assertThat(body).contains("sni=encrypted")
-  }
-
-  @Test
-  @RequiresEndpoint(Endpoint.TLS_ECH_DEV)
-  fun tlsEchDevAcceptsAnEncryptedClientHello() {
-    val body = get("https://tls-ech.dev/")
-    record("tlsEchDevAcceptsAnEncryptedClientHello", "tls-ech.dev")
-
-    assertThat(socketFactory.encryptedHostnames).contains("tls-ech.dev")
-
-    // Only the heading identifies the server we reached; every page links to all of the others.
-    assertThat(body).contains("<h1>tls-ech.dev</h1>")
-    assertThat(body).contains("You are using ECH")
-    assertThat(body).doesNotContain("not using ECH")
-  }
-
-  @Test
-  @RequiresEndpoint(Endpoint.DEFO_IE)
-  fun defoIeAcceptsAnEncryptedClientHello() {
-    val body = get("https://defo.ie/ech-check.php")
-    record("defoIeAcceptsAnEncryptedClientHello", "defo.ie")
-
-    assertThat(socketFactory.encryptedHostnames).contains("defo.ie")
-    assertThat(body).contains("SSL_ECH_STATUS: SUCCESS")
-  }
-
-  /**
-   * FotMob doesn't expose a response marker for ECH. These checks are conditional on the
-   * hostname publishing an ECHConfigList: if it does, we verify OkHttp discovers that HTTPS
-   * record and Conscrypt receives the config before the TLS connection is made. The response
-   * itself is only a reachability check and does not claim that the server accepted ECH.
-   */
-  @Test
-  @RequiresEndpoint(Endpoint.FOTMOB_WEB)
-  fun fotmobWebIsReachableWhenItAdvertisesEch() {
-    checkFotmobEch("www.fotmob.com", "https://www.fotmob.com/")
-  }
-
-  @Test
-  @RequiresEndpoint(Endpoint.FOTMOB_API)
-  fun fotmobApiIsReachableWhenItAdvertisesEch() {
-    checkFotmobEch("api.fotmob.com", "https://api.fotmob.com/")
-  }
-
-  /**
-   * TLS 1.2 cannot carry ECH, and this name publishes no config list. A complete client retries
-   * after its GREASE ECH is rejected and still connects; OpenJDK Conscrypt currently discards
-   * the retry data, so the reporting layer records that failure as an expected limitation.
-   */
-  @Test
-  @RequiresEndpoint(Endpoint.TLS_ECH_DEV)
-  fun tls12IsReachedWithoutEch() {
-    val body = get("https://tls12.tls-ech.dev/")
-    record("tls12IsReachedWithoutEch", "tls12.tls-ech.dev")
-
-    assertThat(body).contains("<h1>tls12.tls-ech.dev</h1>")
-    assertThat(body).contains("You are not using ECH")
-    assertThat(body).doesNotContain("You are using ECH")
-  }
-
-  /**
-   * The config list still has to reach OkHttp for any of this to be OkHttp's ECH rather than the
-   * suite's. This asserts the half that already works, on the same connection as the rest.
-   */
-  @Test
-  @RequiresEndpoint(Endpoint.CLOUDFLARE_ECH)
-  fun okHttpResolvesTheConfigListFromDns() {
-    get("https://cloudflare-ech.com/cdn-cgi/trace")
-    record("okHttpResolvesTheConfigListFromDns", "cloudflare-ech.com")
-
-    assertThat(dns["cloudflare-ech.com"]).isNotNull()
-  }
-
-  private fun get(url: String): String =
+  fun get(url: String): String =
     client.newCall(Request(url.toHttpUrl())).execute().use { it.body.string() }
 
-  private fun checkFotmobEch(
+  fun checkFotmobEch(
     hostname: String,
     url: String,
   ) {
@@ -189,7 +178,7 @@ class EchConscryptTest {
     assertThat(socketFactory.encryptedHostnames).contains(hostname)
   }
 
-  private fun record(
+  fun record(
     case: String,
     server: String,
   ) {

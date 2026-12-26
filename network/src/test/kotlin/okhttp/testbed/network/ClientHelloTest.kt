@@ -19,10 +19,11 @@ import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isIn
 import assertk.assertions.isNotNull
+import de.infix.testBalloon.framework.core.TestConfig
+import de.infix.testBalloon.framework.core.testSuite
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.junit.jupiter.api.Test
 
 /**
  * What OkHttp offers in its ClientHello, recorded rather than judged.
@@ -42,12 +43,10 @@ import org.junit.jupiter.api.Test
  * bot-detection systems treat every application using it, and "the API started returning 403
  * after we upgraded" is how users find out today.
  */
-@RequiresEndpoint(Endpoint.HOWSMYSSL)
-class ClientHelloTest {
-  private val client = OkHttpClient()
+val ClientHelloTest by testSuite(testConfig = TestConfig.requires(Endpoint.HOWSMYSSL)) {
+  test("recordWhatTheHandshakeOffered") {
+    val client = OkHttpClient()
 
-  @Test
-  fun recordWhatTheHandshakeOffered() {
     val body =
       client.newCall(Request.Builder().url(CHECK_URL.toHttpUrl()).build()).execute().use { response ->
         assertThat(response.code, name = "How's My SSL").isEqualTo(200)
@@ -68,11 +67,9 @@ class ClientHelloTest {
     // and that is a platform decision worth recording rather than failing on.
     assertThat(rating, name = "How's My SSL rating").isNotNull().isIn("Probably Okay", "Improvable")
   }
-
-  private fun String.stringField(name: String): String? =
-    Regex("\"${Regex.escape(name)}\"\\s*:\\s*\"([^\"]*)\"").find(this)?.groupValues?.get(1)
-
-  companion object {
-    private const val CHECK_URL = "https://www.howsmyssl.com/a/check"
-  }
 }
+
+private fun String.stringField(name: String): String? =
+  Regex("\"${Regex.escape(name)}\"\\s*:\\s*\"([^\"]*)\"").find(this)?.groupValues?.get(1)
+
+private const val CHECK_URL = "https://www.howsmyssl.com/a/check"
