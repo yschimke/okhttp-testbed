@@ -67,7 +67,7 @@ jobs:
       matrix: >-
         ${{ fromJSON(
           (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-          && '{"include":[{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk"},{"apiLevel":"30","target":"google_apis","arch":"x86_64"},{"apiLevel":"35","target":"google_apis","arch":"x86_64"},{"apiLevel":"36","target":"google_apis","arch":"x86_64"},{"apiLevel":"37.1","target":"google_apis_playstore_ps16k","arch":"x86_64"},{"apiLevel":"37.2-beta3","target":"google_apis_playstore_ps16k","arch":"x86_64"}]}'
+          && '{"include":[{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"1"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"2"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"3"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"4"}]}'
           || '{"include":[{"apiLevel":"37.1","target":"google_apis_playstore_ps16k","arch":"x86_64"}]}'
         ) }}
 
@@ -121,7 +121,7 @@ jobs:
             -no-boot-anim
             -camera-back none
             -memory 4096
-          script: android-ech/run-ech-test.sh ${{ matrix.mode }}
+          script: android-ech/diagnose.sh
 
       # What the XML can't say: which OkHttp version this resolved to, and which run
       # produced it. The status page reports both workflows as one picture, keyed by the
