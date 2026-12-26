@@ -24,6 +24,8 @@ import assertk.assertions.hasSize
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNotNull
 import assertk.assertions.isNull
+import de.infix.testBalloon.framework.core.TestConfig
+import de.infix.testBalloon.framework.core.testSuite
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -32,9 +34,6 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Route
 import okhttp3.dnsoverhttps.DnsOverHttps
-import org.junit.Assume.assumeTrue
-import org.junit.Before
-import org.junit.Test
 
 /**
  * [okhttp.testbed.network.EchTest]'s cases, on the one platform where they can all pass.
@@ -54,162 +53,155 @@ import org.junit.Test
  * OkHttp's own `android-test`: the `AndroidDns` variant, and the one covering a host excluded by
  * `network_security_config.xml`. Both are Android platform behaviour, not OkHttp's.
  */
-class PublicEncryptedClientHelloTest {
-  private lateinit var client: OkHttpClient
+val PublicEncryptedClientHelloTest by testSuite(
+  testConfig =
+    TestConfig
+      // ECH requires Android API 37.
+      .onlyIf(Build.VERSION.SDK_INT >= 37)
+      // `run-ech-test.sh` says when the emulator has no outbound route to the public DoH resolver.
+      .onlyIf(InstrumentationRegistry.getArguments().getString("publicNetworkAvailable") != "false"),
+) {
+  testFixture { echClient() } asParameterForEach {
+    test("cloudflareUsesEch") { client ->
+      val call = client.newCall(Request("https://cloudflare-ech.com/cdn-cgi/trace".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, "cloudflareUsesEch", "cloudflare-ech.com")
+        assertThat(call.routeList.routes.single().echConfigList).isNotNull()
 
-  @Before
-  fun setUp() {
-    assumeTrue("ECH requires Android API 37", Build.VERSION.SDK_INT >= 37)
-    assumeTrue(
-      "the emulator has no outbound route to the public DoH resolver",
-      InstrumentationRegistry.getArguments().getString("publicNetworkAvailable") != "false",
-    )
+        val body = response.body.string()
+        assertThat(body).contains("sni=encrypted")
+      }
+    }
 
-    val bootstrapClient = OkHttpClient()
+    test("echIsAcceptedOnTlsEchDev") { client ->
+      val call = client.newCall(Request("https://tls-ech.dev/".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, "echIsAcceptedOnTlsEchDev", "tls-ech.dev")
+        assertThat(call.routeList.routes.single().echConfigList).isNotNull()
 
-    // DNS server is addressed by IP, so resolving the resolver doesn't need a resolver.
-    val dns =
-      DnsOverHttps
-        .Builder()
-        .client(bootstrapClient)
-        .url("https://1.1.1.1/dns-query".toHttpUrl())
-        // HTTPS records, which is where the ECH config list arrives.
-        .includeServiceMetadata(true)
-        .build()
+        val body = response.body.string()
 
-    client =
-      bootstrapClient
-        .newBuilder()
-        .addNetworkInterceptor(RouteTagger)
-        .dns(dns)
-        .build()
-  }
+        // Only the heading identifies the server we reached; every page links to all of the others.
+        assertThat(body).contains("<h1>tls-ech.dev</h1>")
+        assertThat(body).contains("You are using ECH")
+        assertThat(body).doesNotContain("not using ECH")
+      }
+    }
 
-  @Test
-  fun cloudflareUsesEch() {
-    val call = client.newCall(Request("https://cloudflare-ech.com/cdn-cgi/trace".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, "cloudflareUsesEch", "cloudflare-ech.com")
-      assertThat(call.routeList.routes.single().echConfigList).isNotNull()
+    test("echIsRetriedOnStaleTlsEchDev") { client ->
+      val call = client.newCall(Request("https://stale.tls-ech.dev/".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, "echIsRetriedOnStaleTlsEchDev", "stale.tls-ech.dev")
+        val routes = call.routeList.routes
+        assertThat(routes).hasSize(2)
+        assertThat(routes[0].echConfigList).isNotNull()
+        assertThat(routes[1].echConfigList).isNotNull()
 
-      val body = response.body.string()
-      assertThat(body).contains("sni=encrypted")
+        val body = response.body.string()
+        assertThat(body).contains("<h1>stale.tls-ech.dev</h1>")
+        assertThat(body).contains("You are using ECH")
+        assertThat(body).doesNotContain("not using ECH")
+      }
+    }
+
+    /*
+     * This page redirects to 'https://wrong.tls-ech.dev:445/', but nothing is listening on that port
+     * on that server.
+     */
+    test("echIsAcceptedOnWrongTlsEchDev") { client ->
+      val verifiedHostnames = mutableListOf<String>()
+      val hostnameVerifier = client.hostnameVerifier
+      val recordingClient =
+        client
+          .newBuilder()
+          .hostnameVerifier { hostname, session ->
+            verifiedHostnames += hostname
+            hostnameVerifier.verify(hostname, session)
+          }.followRedirects(false)
+          .build()
+
+      val call = recordingClient.newCall(Request("https://wrong.tls-ech.dev/".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, "echIsAcceptedOnWrongTlsEchDev", "wrong.tls-ech.dev")
+        assertThat(call.routeList.routes.single().echConfigList).isNotNull()
+
+        assertThat(response.code).isEqualTo(302)
+        assertThat(response.headers["Location"])
+          .isEqualTo("https://wrong.tls-ech.dev:445/")
+        assertThat(verifiedHostnames).contains("wrong.tls-ech.dev")
+      }
+    }
+
+    /* TLS 1.2 cannot carry ECH. */
+    test("tlsIsNotUsedOnTls12TlsEchDev") { client ->
+      val call = client.newCall(Request("https://tls12.tls-ech.dev/".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, "tlsIsNotUsedOnTls12TlsEchDev", "tls12.tls-ech.dev")
+        val routes = call.routeList.routes
+        assertThat(routes).hasSize(2)
+        assertThat(routes[0].echConfigList).isNotNull()
+        assertThat(routes[1].echConfigList).isNull()
+
+        val body = response.body.string()
+        assertThat(body).contains("<h1>tls12.tls-ech.dev</h1>")
+        assertThat(body).contains("You are not using ECH")
+        assertThat(body).doesNotContain("You are using ECH")
+      }
+    }
+
+    test("echIsAcceptedOnDefoIe") { client ->
+      val call = client.newCall(Request("https://defo.ie/ech-check.php".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, "echIsAcceptedOnDefoIe", "defo.ie")
+        assertThat(call.routeList.routes.single().echConfigList).isNotNull()
+
+        val body = response.body.string()
+        assertThat(body).contains("SSL_ECH_STATUS: SUCCESS")
+      }
     }
   }
+}
 
-  @Test
-  fun echIsAcceptedOnTlsEchDev() {
-    val call = client.newCall(Request("https://tls-ech.dev/".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, "echIsAcceptedOnTlsEchDev", "tls-ech.dev")
-      assertThat(call.routeList.routes.single().echConfigList).isNotNull()
+private fun echClient(): OkHttpClient {
+  val bootstrapClient = OkHttpClient()
 
-      val body = response.body.string()
+  // DNS server is addressed by IP, so resolving the resolver doesn't need a resolver.
+  val dns =
+    DnsOverHttps
+      .Builder()
+      .client(bootstrapClient)
+      .url("https://1.1.1.1/dns-query".toHttpUrl())
+      // HTTPS records, which is where the ECH config list arrives.
+      .includeServiceMetadata(true)
+      .build()
 
-      // Only the heading identifies the server we reached; every page links to all of the others.
-      assertThat(body).contains("<h1>tls-ech.dev</h1>")
-      assertThat(body).contains("You are using ECH")
-      assertThat(body).doesNotContain("not using ECH")
-    }
-  }
+  return bootstrapClient
+    .newBuilder()
+    .addNetworkInterceptor(RouteTagger)
+    .dns(dns)
+    .build()
+}
 
-  @Test
-  fun echIsRetriedOnStaleTlsEchDev() {
-    val call = client.newCall(Request("https://stale.tls-ech.dev/".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, "echIsRetriedOnStaleTlsEchDev", "stale.tls-ech.dev")
-      val routes = call.routeList.routes
-      assertThat(routes).hasSize(2)
-      assertThat(routes[0].echConfigList).isNotNull()
-      assertThat(routes[1].echConfigList).isNotNull()
-
-      val body = response.body.string()
-      assertThat(body).contains("<h1>stale.tls-ech.dev</h1>")
-      assertThat(body).contains("You are using ECH")
-      assertThat(body).doesNotContain("not using ECH")
-    }
-  }
-
-  /**
-   * This page redirects to 'https://wrong.tls-ech.dev:445/', but nothing is listening on that port
-   * on that server.
-   */
-  @Test
-  fun echIsAcceptedOnWrongTlsEchDev() {
-    val verifiedHostnames = mutableListOf<String>()
-    val hostnameVerifier = client.hostnameVerifier
-    val client =
-      client
-        .newBuilder()
-        .hostnameVerifier { hostname, session ->
-          verifiedHostnames += hostname
-          hostnameVerifier.verify(hostname, session)
-        }.followRedirects(false)
-        .build()
-
-    val call = client.newCall(Request("https://wrong.tls-ech.dev/".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, "echIsAcceptedOnWrongTlsEchDev", "wrong.tls-ech.dev")
-      assertThat(call.routeList.routes.single().echConfigList).isNotNull()
-
-      assertThat(response.code).isEqualTo(302)
-      assertThat(response.headers["Location"])
-        .isEqualTo("https://wrong.tls-ech.dev:445/")
-      assertThat(verifiedHostnames).contains("wrong.tls-ech.dev")
-    }
-  }
-
-  /** TLS 1.2 cannot carry ECH. */
-  @Test
-  fun tlsIsNotUsedOnTls12TlsEchDev() {
-    val call = client.newCall(Request("https://tls12.tls-ech.dev/".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, "tlsIsNotUsedOnTls12TlsEchDev", "tls12.tls-ech.dev")
-      val routes = call.routeList.routes
-      assertThat(routes).hasSize(2)
-      assertThat(routes[0].echConfigList).isNotNull()
-      assertThat(routes[1].echConfigList).isNull()
-
-      val body = response.body.string()
-      assertThat(body).contains("<h1>tls12.tls-ech.dev</h1>")
-      assertThat(body).contains("You are not using ECH")
-      assertThat(body).doesNotContain("You are using ECH")
-    }
-  }
-
-  @Test
-  fun echIsAcceptedOnDefoIe() {
-    val call = client.newCall(Request("https://defo.ie/ech-check.php".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, "echIsAcceptedOnDefoIe", "defo.ie")
-      assertThat(call.routeList.routes.single().echConfigList).isNotNull()
-
-      val body = response.body.string()
-      assertThat(body).contains("SSL_ECH_STATUS: SUCCESS")
-    }
-  }
-
-  private fun record(
-    call: Call,
-    case: String,
-    server: String,
-  ) {
-    EchResultReport.record(
-      suite = "PublicEncryptedClientHelloTest",
-      case = case,
-      server = server,
-      attempts =
-        call.routeList.routes.mapIndexed { index, route ->
-          val source =
-            when {
-              index == 0 -> "dns"
-              route.echConfigList != null -> "retry"
-              else -> "fallback"
-            }
-          EchResultReport.Attempt(source, route.echConfigList?.toByteArray())
-        },
-    )
-  }
+private fun record(
+  call: Call,
+  case: String,
+  server: String,
+) {
+  EchResultReport.record(
+    suite = "PublicEncryptedClientHelloTest",
+    case = case,
+    server = server,
+    attempts =
+      call.routeList.routes.mapIndexed { index, route ->
+        val source =
+          when {
+            index == 0 -> "dns"
+            route.echConfigList != null -> "retry"
+            else -> "fallback"
+          }
+        EchResultReport.Attempt(source, route.echConfigList?.toByteArray())
+      },
+  )
 }
 
 /**

@@ -497,6 +497,7 @@ stays up until that file is deleted. `run-ech-test.sh` ties the two together:
 ```
 android-ech/run-ech-test.sh              # fixture, adb reverse, instrumentation tests
 android-ech/run-ech-test.sh --smoke-only # fixture only, for a machine with no emulator
+android-ech/run-ech-test.sh --min-sdk    # the API 21 test below, which needs no fixture
 ```
 
 It needs a running emulator or a connected device, and what it can assert depends on which:
@@ -530,6 +531,14 @@ needs `DnsOverHttps.Builder.includeServiceMetadata`, and no release has it — 5
 A and AAAA records only, so there is no HTTPS record to carry an ECH config list. Point it
 at whatever you like with `-PokhttpVersion`, and drop `ech-okhttp` once a release ships the
 API.
+
+API 21, the oldest Android that OkHttp supports, can't do ECH, and it is too old for TestBalloon,
+which needs 23. None of the suites run there. `android-ech/min-sdk` holds one JUnit 4 test in
+their place, `EchConfiguredClientTest`: OkHttp is handed an ECH config list by its DNS, as it
+would be with ECH turned on, and the call has to succeed anyway. It runs entirely on the device.
+
+`CertificateTransparencyTest` is still JUnit 4 too. It has to skip partway through on an emulator
+with a known fault, and on Android TestBalloon reports that as a failure.
 
 `android-ech` also runs `PublicEncryptedClientHelloTest`, which is `EchTest`'s cases against
 the same public servers the JVM suite calls — `tls-ech.dev`, `defo.ie`, `cloudflare-ech.com`.
@@ -626,7 +635,7 @@ commit here and isn't worth asking more than once a day:
 | Axis        | Daily coverage | Why those                                                    |
 |-------------|----------------|--------------------------------------------------------------|
 | JDK         | 8, 11, 17, 21, 25 | 8 is the floor, because it is OkHttp's: TestBalloon, Testcontainers, assertk and OkHttp are all Java 8 bytecode, and the toolchain split above is what stops Gradle's own need for 17 setting the floor instead. 25 is the current LTS and the ceiling. 11 and 17 are the LTS releases applications are still on. 21 earns its place twice over — it is the LTS most builds are on, and the one the Loom finding is about: `BasicLoomTest` runs only from 21 up, and JEP 491 changes its answer on 24+, so the 21 and 25 rows are the before and after of that. Java 26 is out and would work — Kotlin 2.4 targets it — but the LTS ceiling is the one users are on. 8 and 11 test the pinned release only: what they are asked is whether the artifact people can depend on today still works where they are |
-| Android API | 21, 30, 35, 36, 37.1, 37.2-beta3 | 21 is the module's `minSdk` and OkHttp 5's. 30 is an older level with TLS 1.3, 35 represents recent devices in the field, 36 exercises the CT opt-in, and both 37 images exercise CT enforcement and ECH. The beta row catches quarterly-release regressions before they become stable. What each level actually establishes is in the table under [The Android TLS suite](#the-android-tls-suite) |
+| Android API | 21, 30, 35, 36, 37.1, 37.2-beta3 | 21 is OkHttp 5's `minSdk`, and runs one test showing that an OkHttp set up for ECH still works there. 30 is an older level with TLS 1.3, 35 represents recent devices in the field, 36 exercises the CT opt-in, and both 37 images exercise CT enforcement and ECH. The beta row catches quarterly-release regressions before they become stable. What each level actually establishes is in the table under [The Android TLS suite](#the-android-tls-suite) |
 
 Four scheduled workflows, spread across the day rather than started together — `containers`
 at 02:17 UTC, `test-server` at 06:41, `network` at 10:43, `android-ech` at 14:47. Each is

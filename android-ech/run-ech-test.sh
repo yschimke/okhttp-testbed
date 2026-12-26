@@ -7,12 +7,14 @@
 # ports and CA, forwards those ports onto the device with `adb reverse`, and then runs the
 # instrumentation tests. `--smoke-only` stops after the fixture is up, which is what to run
 # where no emulator is available — it still exercises Docker, Gradle and the fixture itself.
+# `--min-sdk` runs the one test in `android-ech/min-sdk` instead, which needs an emulator but no
+# fixture: it is for API 21, which can't do ECH and is older than TestBalloon supports.
 
 set -euo pipefail
 
 mode="${1:-instrumentation}"
-if [[ "$mode" != "instrumentation" && "$mode" != "--smoke-only" ]]; then
-  echo "usage: $0 [--smoke-only]" >&2
+if [[ "$mode" != "instrumentation" && "$mode" != "--smoke-only" && "$mode" != "--min-sdk" ]]; then
+  echo "usage: $0 [--smoke-only | --min-sdk]" >&2
   exit 2
 fi
 
@@ -29,11 +31,6 @@ if [[ -n "${OKHTTP_VERSION:-}" ]]; then
   gradle_arguments+=("-PokhttpVersion=$OKHTTP_VERSION")
 fi
 
-ECH_FIXTURE_ENDPOINT_FILE="$endpoint_file" \
-  "$repository_root/gradlew" -p "$repository_root" :ech-fixture:runEchFixture "${gradle_arguments[@]}" \
-  >"$service_log" 2>&1 &
-service_pid=$!
-
 cleanup() {
   adb reverse --remove tcp:8053 >/dev/null 2>&1 || true
   adb reverse --remove tcp:8443 >/dev/null 2>&1 || true
@@ -48,37 +45,49 @@ cleanup() {
   kill "$service_pid" >/dev/null 2>&1 || true
   wait "$service_pid" >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
-
-startup_deadline=$((SECONDS + startup_timeout_seconds))
-while ((SECONDS < startup_deadline)); do
-  if [[ -s "$endpoint_file" ]]; then
-    break
-  fi
-  if ! kill -0 "$service_pid" 2>/dev/null; then
-    cat "$service_log" >&2
-    exit 1
-  fi
-  sleep 1
-done
-
-if [[ ! -s "$endpoint_file" ]]; then
-  cat "$service_log" >&2
-  echo "Timed out waiting for the ECH fixture" >&2
-  exit 1
-fi
 
 property() {
   sed -n "s/^$1=//p" "$endpoint_file"
 }
 
-doh_host_port="$(property DOH_HOST_PORT)"
-target_host_port="$(property TARGET_HOST_PORT)"
-ca_certificate="$(property CA_CERT)"
-if [[ ! "$doh_host_port" =~ ^[0-9]+$ || ! "$target_host_port" =~ ^[0-9]+$ || -z "$ca_certificate" ]]; then
-  cat "$service_log" >&2
-  echo "Invalid ECH fixture metadata" >&2
-  exit 1
+start_fixture() {
+  ECH_FIXTURE_ENDPOINT_FILE="$endpoint_file" \
+    "$repository_root/gradlew" -p "$repository_root" :ech-fixture:runEchFixture "${gradle_arguments[@]}" \
+    >"$service_log" 2>&1 &
+  service_pid=$!
+
+  trap cleanup EXIT
+
+  startup_deadline=$((SECONDS + startup_timeout_seconds))
+  while ((SECONDS < startup_deadline)); do
+    if [[ -s "$endpoint_file" ]]; then
+      break
+    fi
+    if ! kill -0 "$service_pid" 2>/dev/null; then
+      cat "$service_log" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+
+  if [[ ! -s "$endpoint_file" ]]; then
+    cat "$service_log" >&2
+    echo "Timed out waiting for the ECH fixture" >&2
+    exit 1
+  fi
+
+  doh_host_port="$(property DOH_HOST_PORT)"
+  target_host_port="$(property TARGET_HOST_PORT)"
+  ca_certificate="$(property CA_CERT)"
+  if [[ ! "$doh_host_port" =~ ^[0-9]+$ || ! "$target_host_port" =~ ^[0-9]+$ || -z "$ca_certificate" ]]; then
+    cat "$service_log" >&2
+    echo "Invalid ECH fixture metadata" >&2
+    exit 1
+  fi
+}
+
+if [[ "$mode" != "--min-sdk" ]]; then
+  start_fixture
 fi
 
 if [[ "$mode" == "--smoke-only" ]]; then
@@ -155,8 +164,10 @@ wait_for_device_ready
 # 8053 is the resolver. The origin is reached on 8443, the port the HTTPS record publishes.
 # Do not reverse privileged device port 443: recent Android images reject that bind, and the
 # fixture's HTTPS service metadata means none of the deterministic tests connect to it.
-adb reverse tcp:8053 "tcp:$doh_host_port"
-adb reverse tcp:8443 "tcp:$target_host_port"
+if [[ "$mode" != "--min-sdk" ]]; then
+  adb reverse tcp:8053 "tcp:$doh_host_port"
+  adb reverse tcp:8443 "tcp:$target_host_port"
+fi
 
 # Boot completion does not mean that the emulator has installed an outbound route. The public
 # suite resolves through Cloudflare's DoH endpoint, so wait for the device itself to reach that
@@ -182,10 +193,33 @@ wait_for_public_network() {
 # One instrumentation run per suite, because the two report differently and Gradle writes both
 # to the same place. `results_dir` is moved aside after each run so the workflow can upload them
 # together; without that the second run would overwrite the first.
-results_dir="$repository_root/android-ech/build/outputs/androidTest-results/connected"
-additional_results_dir="$repository_root/android-ech/build/outputs/connected_android_test_additional_output"
+#
+# `--min-sdk` runs another module, and its results are moved to the same place as everyone else's.
+collected_results_dir="$repository_root/android-ech/build/outputs/androidTest-results/connected"
+if [[ "$mode" == "--min-sdk" ]]; then
+  gradle_module=":android-ech:min-sdk"
+  module_dir="$repository_root/android-ech/min-sdk"
+else
+  gradle_module=":android-ech"
+  module_dir="$repository_root/android-ech"
+fi
+results_dir="$module_dir/build/outputs/androidTest-results/connected"
+additional_results_dir="$module_dir/build/outputs/connected_android_test_additional_output"
 readonly no_results_status=86
 
+# TestBalloon suites aren't classes, so the runner's `class` argument can't pick one. They have an
+# argument of their own, where `↘` separates a suite from what is in it. It leaves JUnit classes
+# alone, so the one there is has to be left out by name.
+testballoon_suite() {
+  echo "-Pandroid.testInstrumentationRunnerArguments.TESTBALLOON_INCLUDE_PATTERNS=okhttp.testbed.android.ech.$1↘*"
+  echo "-Pandroid.testInstrumentationRunnerArguments.notClass=okhttp.testbed.android.ech.CertificateTransparencyTest"
+}
+
+junit_class() {
+  echo "-Pandroid.testInstrumentationRunnerArguments.class=$1"
+}
+
+# The suite's name, then the Gradle arguments that select it and configure it.
 run_suite() {
   local class="$1"
   shift
@@ -198,9 +232,8 @@ run_suite() {
   wait_for_device_ready
   # `|| status=$?` rather than a bare call: this runs under `set -e`, and a failing suite whose
   # results were never moved aside is a failing suite nobody can read.
-  "$repository_root/gradlew" -p "$repository_root" :android-ech:connectedDebugAndroidTest \
+  "$repository_root/gradlew" -p "$repository_root" "$gradle_module:connectedDebugAndroidTest" \
     "${gradle_arguments[@]}" \
-    -Pandroid.testInstrumentationRunnerArguments.class="okhttp.testbed.android.ech.$class" \
     "$@" || status=$?
 
   # A run that recorded no test case didn't fail its assertions — it never got as far as making
@@ -215,9 +248,8 @@ run_suite() {
     echo "$class produced no results; retrying once." >&2
     status=0
     wait_for_device_ready
-    "$repository_root/gradlew" -p "$repository_root" :android-ech:connectedDebugAndroidTest \
+    "$repository_root/gradlew" -p "$repository_root" "$gradle_module:connectedDebugAndroidTest" \
       "${gradle_arguments[@]}" \
-      -Pandroid.testInstrumentationRunnerArguments.class="okhttp.testbed.android.ech.$class" \
       "$@" || status=$?
   fi
 
@@ -229,8 +261,9 @@ run_suite() {
   fi
 
   if [ -d "$results_dir" ]; then
-    rm -rf "$results_dir-$class"
-    mv "$results_dir" "$results_dir-$class"
+    mkdir -p "$(dirname "$collected_results_dir")"
+    rm -rf "$collected_results_dir-$class"
+    mv "$results_dir" "$collected_results_dir-$class"
   fi
   local ech_source
   ech_source="$(find "$additional_results_dir" -type f -name ech-results.json -print -quit 2>/dev/null || true)"
@@ -257,12 +290,17 @@ run_suite() {
   return $status
 }
 
+if [[ "$mode" == "--min-sdk" ]]; then
+  run_suite EchConfiguredClientTest "$(junit_class okhttp.testbed.android.minsdk.EchConfiguredClientTest)"
+  exit
+fi
+
 # The public servers first, and not allowed to fail the run. tls-ech.dev, defo.ie and
 # cloudflare-ech.com belong to other people; an outage there is not a result about OkHttp, and
 # the JVM `network` suites treat the same servers the same way. The XML still records what
 # happened, which is what the status page reads.
 public_status=0
-public_arguments=()
+mapfile -t public_arguments < <(testballoon_suite PublicEncryptedClientHelloTest)
 device_api_level="$(adb shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n')"
 if [[ "$device_api_level" =~ ^[0-9]+$ ]] && ((device_api_level >= 37)) &&
   ! wait_for_public_network; then
@@ -280,6 +318,7 @@ fi
 # `no-sct.badssl.com` has repeatedly expired, and accepting its generic certificate failure as a
 # CT result creates a false positive. This suite gates because both the server and its CA are ours.
 run_suite CertificateTransparencyTest \
+  "$(junit_class okhttp.testbed.android.ech.CertificateTransparencyTest)" \
   -Pandroid.testInstrumentationRunnerArguments.ct=true \
   -Pandroid.testInstrumentationRunnerArguments.testbedApiLevel="${ANDROID_TESTBED_API_LEVEL:-}" \
   -Pandroid.testInstrumentationRunnerArguments.testbedArch="${ANDROID_TESTBED_ARCH:-}"
@@ -288,7 +327,8 @@ run_suite CertificateTransparencyTest \
 # page. It asserts nothing, so a failure here is the run breaking, and like the public suite it
 # is recorded rather than allowed to stop the ECH suite below.
 named_groups_status=0
-run_suite NamedGroupsDefaultsTest \
+mapfile -t named_groups_arguments < <(testballoon_suite NamedGroupsDefaultsTest)
+run_suite NamedGroupsDefaultsTest "${named_groups_arguments[@]}" \
   -Pandroid.testInstrumentationRunnerArguments.namedGroups=true || named_groups_status=$?
 if [ "$named_groups_status" -eq "$no_results_status" ]; then
   exit "$named_groups_status"
@@ -301,7 +341,8 @@ fi
 # status page exists to publish, and turns that page red without making the emulator workflow look
 # unreliable. A run that records no testcases remains fatal, just as for the public suite.
 fixture_status=0
-run_suite EncryptedClientHelloTest \
+mapfile -t fixture_arguments < <(testballoon_suite EncryptedClientHelloTest)
+run_suite EncryptedClientHelloTest "${fixture_arguments[@]}" \
   -Pandroid.testInstrumentationRunnerArguments.ech=true \
   -Pandroid.testInstrumentationRunnerArguments.dohPort=8053 \
   -Pandroid.testInstrumentationRunnerArguments.caCertificate="$ca_certificate" || fixture_status=$?
