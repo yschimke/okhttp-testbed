@@ -19,82 +19,33 @@ import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.isEmpty
 import assertk.assertions.isNotEmpty
+import de.infix.testBalloon.framework.core.TestConfig
+import de.infix.testBalloon.framework.core.disable
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.ByteArrayOutputStream
 import java.io.PrintStream
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import okhttp.testbed.containers.MockServerFixture.Companion.trustMockServer
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp.testbed.containers.BasicMockServerTest.Companion.MOCKSERVER_IMAGE
-import okhttp.testbed.containers.BasicMockServerTest.Companion.trustMockServer
-import org.junit.jupiter.api.AfterEach
-import org.junit.jupiter.api.BeforeEach
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.condition.EnabledForJreRange
-import org.junit.jupiter.api.condition.JRE
-import org.junit.jupiter.api.parallel.Isolated
-import org.mockserver.client.MockServerClient
-import org.mockserver.model.HttpRequest.request
-import org.mockserver.model.HttpResponse.response
-import org.testcontainers.mockserver.MockServerContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
-@Testcontainers
-@Isolated
-@EnabledForJreRange(min = JRE.JAVA_21)
-class BasicLoomTest {
+/**
+ * Whether OkHttp pins the carrier of a virtual thread it runs on.
+ *
+ * Virtual threads arrived in 21, so below that there is nothing to ask. Suites run one at a time
+ * unless a module configures otherwise, which this one relies on: it takes over `System.out`.
+ */
+val BasicLoomTest by testSuite(testConfig = if (javaVersion >= 21) TestConfig else TestConfig.disable()) {
   // Use mock server so we are strictly testing OkHttp client only in this test.
   // We should test MockWebServer later.
-  @Container
-  val mockServer: MockServerContainer = MockServerContainer(MOCKSERVER_IMAGE)
+  val server = testFixture { MockServerFixture() }
 
-  val capturedOut = ByteArrayOutputStream()
-
-  private lateinit var executor: ExecutorService
-
-  private lateinit var client: OkHttpClient
-
-  private val systemOut = System.out
-
-  @BeforeEach
-  fun setUp() {
-    assertThat(System.getProperty("jdk.tracePinnedThreads")).isNotEmpty()
-
-    client =
-      OkHttpClient
-        .Builder()
-        .trustMockServer()
-        .dispatcher(Dispatcher(newVirtualThreadPerTaskExecutor()))
-        .build()
-
-    executor = newVirtualThreadPerTaskExecutor()
-
-    // Capture non-deterministic but probable sysout warnings of pinned threads
-    // https://docs.oracle.com/en/java/javase/21/core/virtual-threads.html
-    System.setOut(PrintStream(capturedOut))
-  }
-
-  @AfterEach
-  fun checkForPinning() {
-    System.setOut(systemOut)
-    assertThat(capturedOut.toString()).isEmpty()
-  }
-
-  private fun newVirtualThreadPerTaskExecutor(): ExecutorService =
-    Executors::class.java.getMethod("newVirtualThreadPerTaskExecutor").invoke(null) as ExecutorService
-
-  @Test
-  fun testHttpsRequest() {
-    MockServerClient(mockServer.host, mockServer.serverPort).use { mockServerClient ->
-      mockServerClient
-        .`when`(
-          request()
-            .withPath("/person")
-            .withQueryStringParameter("name", "peter"),
-        ).respond(response().withBody("Peter the person!"))
+  testFixture { LoomFixture() } closeWith { checkForPinning() } asContextForEach {
+    test("testHttpsRequest") {
+      val mockServer = server().mockServer
 
       val results =
         (1..20).map {
@@ -112,4 +63,43 @@ class BasicLoomTest {
       }
     }
   }
+}
+
+private val javaVersion: Int
+  get() = System.getProperty("java.specification.version").removePrefix("1.").toInt()
+
+private class LoomFixture {
+  private val capturedOut = ByteArrayOutputStream()
+
+  private val systemOut = System.out
+
+  val client: OkHttpClient
+
+  val executor: ExecutorService
+
+  init {
+    assertThat(System.getProperty("jdk.tracePinnedThreads")).isNotEmpty()
+
+    client =
+      OkHttpClient
+        .Builder()
+        .trustMockServer()
+        .dispatcher(Dispatcher(newVirtualThreadPerTaskExecutor()))
+        .build()
+
+    executor = newVirtualThreadPerTaskExecutor()
+
+    // Capture non-deterministic but probable sysout warnings of pinned threads
+    // https://docs.oracle.com/en/java/javase/21/core/virtual-threads.html
+    System.setOut(PrintStream(capturedOut))
+  }
+
+  /** Runs when the test finishes, and fails it if anything was reported as pinned. */
+  fun checkForPinning() {
+    System.setOut(systemOut)
+    assertThat(capturedOut.toString()).isEmpty()
+  }
+
+  private fun newVirtualThreadPerTaskExecutor(): ExecutorService =
+    Executors::class.java.getMethod("newVirtualThreadPerTaskExecutor").invoke(null) as ExecutorService
 }

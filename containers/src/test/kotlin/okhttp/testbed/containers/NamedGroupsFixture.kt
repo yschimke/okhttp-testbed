@@ -19,39 +19,15 @@ import java.security.KeyStore
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
-import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.decodeCertificatePem
 import org.conscrypt.Conscrypt
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.testcontainers.containers.GenericContainer
 
 /**
- * What [NamedGroupsTest] and [NamedGroupsReportTest] share: OkHttp clients restricted to a list of
+ * What [NamedGroupsTest], [NamedGroupsReportTest] and [NamedGroupsMatrixTest] share: OkHttp clients restricted to a list of
  * named groups, one per provider, and the parts of `test-server`'s `/tls` they read.
  */
-class NamedGroupsFixture(
-  private val server: GenericContainer<*>,
-) {
-  private val certificates: HandshakeCertificates by lazy {
-    val caPem =
-      OkHttpClient()
-        .newCall(Request(url(TestServer.PLAIN_PORT, "/ca.pem", scheme = "http")))
-        .execute()
-        .use { response ->
-          check(response.code == 200) { "the fixture CA is not being served: HTTP ${response.code}" }
-          response.body.string()
-        }
-
-    HandshakeCertificates
-      .Builder()
-      .addTrustedCertificate(caPem.decodeCertificatePem())
-      .build()
-  }
-
+class NamedGroupsFixture : TestServerFixture() {
   private val conscrypt by lazy { Conscrypt.newProvider() }
 
   /**
@@ -136,16 +112,10 @@ class NamedGroupsFixture(
     client: OkHttpClient,
     port: Int,
   ): String =
-    client.newCall(Request(url(port, "/tls"))).execute().use { response ->
+    client.newCall(Request(tlsUrl("/tls", port))).execute().use { response ->
       check(response.code == 200) { "/tls answered HTTP ${response.code}" }
       response.body.string()
     }
-
-  private fun url(
-    port: Int,
-    path: String,
-    scheme: String = "https",
-  ): HttpUrl = "$scheme://${server.host}:${server.getMappedPort(port)}$path".toHttpUrl()
 
   companion object {
     /** The Conscrypt on the classpath, for the report; Conscrypt rows don't vary by JDK, but do by this. */

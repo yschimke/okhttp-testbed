@@ -51,6 +51,21 @@ class CollectResultsTest(unittest.TestCase):
 
             self.assertIsNone(collect_results.parse_artifact(artifact))
 
+    def test_testballoon_suite_is_named_after_its_file(self):
+        with tempfile.TemporaryDirectory() as temporary_dir:
+            xml = pathlib.Path(temporary_dir) / "TEST-suite_x.xml"
+            xml.write_text(
+                """<testsuite name="suite_okhttp.testbed.containers.BadChainTest">
+                <testcase name="goodChainIsAccepted" classname="suite_okhttp.testbed.containers.BadChainTest"/>
+                </testsuite>"""
+            )
+
+            suite = collect_results.parse_suite(xml, "test", "containers", "", "JDK 21")
+
+        self.assertEqual("BadChainTest", suite["name"])
+        self.assertEqual("okhttp.testbed.containers.BadChainTest", suite["className"])
+        self.assertEqual("okhttp.testbed.containers.BadChainTest", suite["cases"][0]["className"])
+
     def test_tracked_android_37_1_ct_skip_is_expected(self):
         with tempfile.TemporaryDirectory() as temporary_dir:
             xml = pathlib.Path(temporary_dir) / "TEST-ct.xml"

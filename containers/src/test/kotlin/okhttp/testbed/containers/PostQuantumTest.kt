@@ -17,19 +17,10 @@ package okhttp.testbed.containers
 
 import assertk.assertThat
 import assertk.assertions.isEqualTo
+import de.infix.testBalloon.framework.core.testSuite
 import okhttp3.ConnectionSpec
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.TlsVersion
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.decodeCertificatePem
-import org.junit.jupiter.api.BeforeAll
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestInstance
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * Reports whether an ordinary public-API OkHttp client can reach a TLS 1.3 server that permits only
@@ -47,58 +38,16 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * [NamedGroupsTest] covers the other route, available today: choosing groups on the socket
  * through a custom `SSLSocketFactory`, with Conscrypt as the provider that offers the hybrid.
  */
-@Testcontainers
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class PostQuantumTest {
-  private lateinit var client: OkHttpClient
+val PostQuantumTest by testSuite {
+  testFixture { TestServerFixture() } asContextForAll {
+    test("connectsToPostQuantumOnlyServer") {
+      val restrictedClient = client.newBuilder().connectionSpecs(listOf(ConnectionSpec.RESTRICTED_TLS)).build()
+      val response = restrictedClient.newCall(Request(tlsUrl("/health", TestServer.PQC_PORT))).execute()
 
-  @BeforeAll
-  fun buildClient() {
-    val caPem =
-      OkHttpClient()
-        .newCall(
-          Request(
-            "http://${server.host}:${server.getMappedPort(TestServer.PLAIN_PORT)}/ca.pem".toHttpUrl(),
-          ),
-        ).execute()
-        .use { response ->
-          check(response.code == 200) { "the fixture CA is not being served: HTTP ${response.code}" }
-          response.body.string()
-        }
-
-    val certificates =
-      HandshakeCertificates
-        .Builder()
-        .addTrustedCertificate(caPem.decodeCertificatePem())
-        .build()
-
-    client =
-      OkHttpClient
-        .Builder()
-        .sslSocketFactory(certificates.sslSocketFactory(), certificates.trustManager)
-        .connectionSpecs(listOf(ConnectionSpec.RESTRICTED_TLS))
-        .build()
-  }
-
-  @Test
-  fun connectsToPostQuantumOnlyServer() {
-    val response =
-      client
-        .newCall(
-          Request(
-            "https://${server.host}:${server.getMappedPort(TestServer.PQC_PORT)}/health".toHttpUrl(),
-          ),
-        ).execute()
-
-    response.use {
-      assertThat(it.code).isEqualTo(200)
-      assertThat(checkNotNull(it.handshake).tlsVersion).isEqualTo(TlsVersion.TLS_1_3)
+      response.use {
+        assertThat(it.code).isEqualTo(200)
+        assertThat(checkNotNull(it.handshake).tlsVersion).isEqualTo(TlsVersion.TLS_1_3)
+      }
     }
-  }
-
-  companion object {
-    @Container
-    @JvmStatic
-    val server: GenericContainer<*> = TestServer.container()
   }
 }

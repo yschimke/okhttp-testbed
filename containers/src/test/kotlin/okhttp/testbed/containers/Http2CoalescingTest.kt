@@ -18,6 +18,7 @@ package okhttp.testbed.containers
 import assertk.assertThat
 import assertk.assertions.hasSize
 import assertk.assertions.isEqualTo
+import de.infix.testBalloon.framework.core.testSuite
 import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import okhttp3.Call
@@ -25,17 +26,8 @@ import okhttp3.Connection
 import okhttp3.Dns
 import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.decodeCertificatePem
-import org.junit.jupiter.api.BeforeAll
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestInstance
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * Two names, one certificate, one address — and one connection.
@@ -55,102 +47,73 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * makes them two names rather than two spellings of one. Nothing about the certificate is
  * weakened: the fixture CA is trusted properly, and the leaf genuinely carries both names.
  */
-@Testcontainers
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class Http2CoalescingTest {
-  private lateinit var client: OkHttpClient
+val Http2CoalescingTest by testSuite {
+  testFixture { Http2CoalescingFixture() } asContextForAll {
+    test("twoNamesOnOneCertificateShareAConnection") {
+      val protocols = listOf(ALPHA, BETA).map { name -> get(name) }
 
-  private val connections = ConcurrentHashMap<String, MutableSet<Int>>()
+      // Coalescing is an HTTP/2 feature and nothing else. If the fixture negotiated HTTP/1.1 the
+      // assertion below would be about connection pooling instead, and would quietly mean nothing.
+      assertThat(protocols, name = "negotiated protocols").isEqualTo(listOf(Protocol.HTTP_2, Protocol.HTTP_2))
 
-  @BeforeAll
-  fun trustTheFixtureCA() {
-    val caPem =
-      OkHttpClient()
-        .newCall(
-          Request
-            .Builder()
-            .url("http://${server.host}:${server.getMappedPort(TestServer.PLAIN_PORT)}/ca.pem")
-            .build(),
-        ).execute()
-        .use { response ->
-          check(response.code == 200) { "the fixture CA is not being served: HTTP ${response.code}" }
-          response.body.string()
-        }
+      val used = connections.values.flatten().toSet()
+      assertThat(used, name = "connections used by $ALPHA and $BETA").hasSize(1)
+    }
+  }
+}
 
-    val certificates =
-      HandshakeCertificates
-        .Builder()
-        .addTrustedCertificate(caPem.decodeCertificatePem())
-        .build()
+/**
+ * Two names under `.test`, which RFC 2606 reserves so that they can never be real.
+ *
+ * They reach the container through this suite's own [Dns] and nothing else, so the reservation
+ * is belt and braces — but a fixture name that could one day resolve for real is exactly the
+ * kind of thing that turns into a confusing failure years later.
+ */
+private const val ALPHA = "alpha.coalescing.test"
+private const val BETA = "beta.coalescing.test"
 
-    val containerAddress = InetAddress.getByName(server.host)
+/**
+ * One container, carrying a leaf that covers both names.
+ *
+ * `CERT_HOSTS` is `test-server`'s own mechanism for exactly this: the names are added to the
+ * generated leaf's SANs at startup, so one certificate is genuinely valid for both and the
+ * client is not being asked to overlook anything.
+ */
+private class Http2CoalescingFixture :
+  TestServerFixture(TestServer.container().withEnv("CERT_HOSTS", "$ALPHA,$BETA")) {
+  val connections = ConcurrentHashMap<String, MutableSet<Int>>()
 
-    client =
-      OkHttpClient
-        .Builder()
-        .sslSocketFactory(certificates.sslSocketFactory(), certificates.trustManager)
-        .dns(
-          object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> =
-              when (hostname) {
-                ALPHA, BETA -> listOf(containerAddress)
-                else -> Dns.SYSTEM.lookup(hostname)
-              }
-          },
-        ).eventListener(
-          object : EventListener() {
-            override fun connectionAcquired(
-              call: Call,
-              connection: Connection,
-            ) {
-              connections
-                .getOrPut(call.request().url.host) { ConcurrentHashMap.newKeySet() }
-                .add(System.identityHashCode(connection))
+  private val containerAddress = InetAddress.getByName(server.host)
+
+  private val coalescingClient =
+    trustingClient()
+      .newBuilder()
+      .dns(
+        object : Dns {
+          override fun lookup(hostname: String): List<InetAddress> =
+            when (hostname) {
+              ALPHA, BETA -> listOf(containerAddress)
+              else -> Dns.SYSTEM.lookup(hostname)
             }
-          },
-        ).build()
-  }
+        },
+      ).eventListener(
+        object : EventListener() {
+          override fun connectionAcquired(
+            call: Call,
+            connection: Connection,
+          ) {
+            connections
+              .getOrPut(call.request().url.host) { ConcurrentHashMap.newKeySet() }
+              .add(System.identityHashCode(connection))
+          }
+        },
+      ).build()
 
-  @Test
-  fun twoNamesOnOneCertificateShareAConnection() {
-    val protocols = listOf(ALPHA, BETA).map { name -> get(name) }
-
-    // Coalescing is an HTTP/2 feature and nothing else. If the fixture negotiated HTTP/1.1 the
-    // assertion below would be about connection pooling instead, and would quietly mean nothing.
-    assertThat(protocols, name = "negotiated protocols").isEqualTo(listOf(Protocol.HTTP_2, Protocol.HTTP_2))
-
-    val used = connections.values.flatten().toSet()
-    assertThat(used, name = "connections used by $ALPHA and $BETA").hasSize(1)
-  }
-
-  private fun get(hostname: String): Protocol {
+  fun get(hostname: String): Protocol {
     val url = "https://$hostname:${server.getMappedPort(TestServer.TLS_PORT)}/health".toHttpUrl()
-    return client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+    return coalescingClient.newCall(Request.Builder().url(url).build()).execute().use { response ->
       check(response.code == 200) { "$hostname answered HTTP ${response.code}" }
       response.protocol
     }
-  }
-
-  companion object {
-    /**
-     * Two names under `.test`, which RFC 2606 reserves so that they can never be real.
-     *
-     * They reach the container through this suite's own [Dns] and nothing else, so the reservation
-     * is belt and braces — but a fixture name that could one day resolve for real is exactly the
-     * kind of thing that turns into a confusing failure years later.
-     */
-    const val ALPHA = "alpha.coalescing.test"
-    const val BETA = "beta.coalescing.test"
-
-    /**
-     * One container, carrying a leaf that covers both names.
-     *
-     * `CERT_HOSTS` is `test-server`'s own mechanism for exactly this: the names are added to the
-     * generated leaf's SANs at startup, so one certificate is genuinely valid for both and the
-     * client is not being asked to overlook anything.
-     */
-    @Container
-    @JvmStatic
-    val server: GenericContainer<*> = TestServer.container().withEnv("CERT_HOSTS", "$ALPHA,$BETA")
   }
 }

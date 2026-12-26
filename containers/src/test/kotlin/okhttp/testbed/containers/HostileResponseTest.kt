@@ -19,16 +19,9 @@ import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
 import assertk.assertions.isNotNull
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.IOException
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.ValueSource
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * Responses that are wrong on purpose, and what OkHttp does with them.
@@ -50,67 +43,60 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * Whether a failure is *retried* is a separate question and lives in `HostileRetryTest`, because
  * the answer is a finding about OkHttp rather than something this repository can call broken.
  */
-@Testcontainers
-class HostileResponseTest {
-  @Container
-  val server: GenericContainer<*> = TestServer.container()
+val HostileResponseTest by testSuite {
+  testFixture { TestServerFixture() } asContextForAll {
+    /*
+     * Every one of these is malformed in a way no client can reasonably accept, so a failure is an
+     * invariant rather than a fact about this version.
+     *
+     * Deliberately not here: `duplicate-content-length`, `content-length-and-chunked`,
+     * `huge-header` and `informational-storm`. Those are *ambiguous* rather than broken — the RFCs
+     * give a client latitude, and asserting either outcome would be asserting a preference. They
+     * belong with the recorded behaviour in `HostileRetryTest`'s companion issue, not here.
+     */
+    for (path in
+      listOf(
+        "/hostile/no-response",
+        "/hostile/reset",
+        "/hostile/truncated-body",
+        "/hostile/truncated-chunks",
+        "/hostile/invalid-chunk-size",
+        "/hostile/invalid-status-line",
+      )
+    ) {
+      test("malformedResponseFails $path") {
+        val failure =
+          try {
+            plainClient.newCall(Request.Builder().url(plainUrl(path)).build()).execute().use { response ->
+              // The body has to be read: a truncated body is a complete set of headers followed by
+              // a short read, so a test that only looked at the status line would pass while the
+              // caller lost data.
+              response.body.string()
+              null
+            }
+          } catch (e: IOException) {
+            e
+          }
 
-  private val client = OkHttpClient()
-
-  /**
-   * Every one of these is malformed in a way no client can reasonably accept, so a failure is an
-   * invariant rather than a fact about this version.
-   *
-   * Deliberately not here: `duplicate-content-length`, `content-length-and-chunked`,
-   * `huge-header` and `informational-storm`. Those are *ambiguous* rather than broken — the RFCs
-   * give a client latitude, and asserting either outcome would be asserting a preference. They
-   * belong with the recorded behaviour in `HostileRetryTest`'s companion issue, not here.
-   */
-  @ParameterizedTest
-  @ValueSource(
-    strings = [
-      "/hostile/no-response",
-      "/hostile/reset",
-      "/hostile/truncated-body",
-      "/hostile/truncated-chunks",
-      "/hostile/invalid-chunk-size",
-      "/hostile/invalid-status-line",
-    ],
-  )
-  fun malformedResponseFails(path: String) {
-    val failure =
-      try {
-        client.newCall(Request.Builder().url(url(path)).build()).execute().use { response ->
-          // The body has to be read: a truncated body is a complete set of headers followed by
-          // a short read, so a test that only looked at the status line would pass while the
-          // caller lost data.
-          response.body.string()
-          null
-        }
-      } catch (e: IOException) {
-        e
+        assertThat(failure, name = "$path must not read as a complete response")
+          .isNotNull()
+          .isInstanceOf(IOException::class)
       }
+    }
 
-    assertThat(failure, name = "$path must not read as a complete response")
-      .isNotNull()
-      .isInstanceOf(IOException::class)
-  }
-
-  /**
-   * The positive control, and the one case here that is unusual rather than broken.
-   *
-   * `half-close` writes a complete, well-formed response and only then shuts its write half. A
-   * client that treats that as an error is too strict, and — more to the point for this suite —
-   * if this failed too, the assertions above would be proving nothing more than "the container
-   * is unreachable".
-   */
-  @Test
-  fun completeResponseBeforeHalfCloseIsAccepted() {
-    client.newCall(Request.Builder().url(url("/hostile/half-close")).build()).execute().use { response ->
-      assertThat(response.code).isEqualTo(200)
-      response.body.string()
+    /*
+     * The positive control, and the one case here that is unusual rather than broken.
+     *
+     * `half-close` writes a complete, well-formed response and only then shuts its write half. A
+     * client that treats that as an error is too strict, and — more to the point for this suite —
+     * if this failed too, the assertions above would be proving nothing more than "the container
+     * is unreachable".
+     */
+    test("completeResponseBeforeHalfCloseIsAccepted") {
+      plainClient.newCall(Request.Builder().url(plainUrl("/hostile/half-close")).build()).execute().use { response ->
+        assertThat(response.code).isEqualTo(200)
+        response.body.string()
+      }
     }
   }
-
-  private fun url(path: String) = "http://${server.host}:${server.getMappedPort(TestServer.hostilePort)}$path".toHttpUrl()
 }

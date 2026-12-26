@@ -1,5 +1,6 @@
 plugins {
   alias(libs.plugins.kotlin.jvm)
+  alias(libs.plugins.testballoon)
 }
 
 // The version of OkHttp under test. Override to check a release candidate or a snapshot:
@@ -74,6 +75,11 @@ tasks.withType<Test>().configureEach {
   )
 }
 
+// Which suites a task runs is decided by name, not by class file: a TestBalloon suite isn't a class,
+// and `include("**/X.class")` on a Test task has no effect on it. `↘` separates a suite from what is
+// in it, so this is everything inside each suite named.
+fun suites(vararg names: String): List<String> = names.map { "okhttp.testbed.containers.$it↘*" }
+
 // BasicLoomTest reports on OkHttp rather than on this repository: it asserts that no
 // virtual thread pins its carrier, which today it does — Http2Connection.newStream holds
 // a monitor across Http2Writer.flush's blocking write. That is a true finding about the
@@ -82,13 +88,13 @@ tasks.withType<Test>().configureEach {
 // status collector classifies that predicted failure as expected only before JDK 24, and
 // this task doesn't fail the build. Every other suite stays fatal, which is what caught
 // the MockServer version mismatch.
-val loomTestPattern = "**/BasicLoomTest.class"
+val loomSuites = suites("BasicLoomTest")
 
 // HostileRetryTest asks how many times OkHttp sends a request the server killed under it. The
 // answer is a fact about OkHttp's retry policy, not a defect here, so it records rather than
 // gates — the same category as loomTest. HostileResponseTest, which asserts only that a
 // malformed response fails at all, stays fatal.
-val hostileTestPattern = "**/HostileRetryTest.class"
+val hostileSuites = suites("HostileRetryTest")
 
 // PostQuantumTest asserts the capability we want rather than today's expected failure. Whether the
 // JDK offers X25519MLKEM768 depends on the build (JDK 21 doesn't; the JDK 25.0.5 and 27 builds
@@ -97,27 +103,20 @@ val hostileTestPattern = "**/HostileRetryTest.class"
 // named-group list would cost on the JDK's own JSSE: a fact to read across the JDK matrix.
 // NamedGroupsMatrixTest asserts nothing; it records each provider's offer on this JDK for the
 // site's side-by-side table, which is why it writes namedgroups-postQuantumTest.json.
-val postQuantumTestPattern =
-  arrayOf("**/PostQuantumTest.class", "**/NamedGroupsReportTest.class", "**/NamedGroupsMatrixTest.class")
+val postQuantumSuites = suites("PostQuantumTest", "NamedGroupsReportTest", "NamedGroupsMatrixTest")
 
 // MockServer is the one thing on this classpath that isn't Java 8 bytecode: the client's own
-// classes are compiled for 17, so on an older test JDK every suite that touches it dies during
-// class resolution — and it takes the whole task with it, because JUnit resolves the classes it
-// found before it runs any of them, so filtering by name doesn't help.
+// classes are compiled for 17, so on an older test JDK every suite that touches it fails when it
+// first loads one. BasicLoomTest uses it too, but has a task of its own that needs 21 anyway.
 //
 // The alternative to excluding them is not running this module below 17 at all, which would
 // give up the suites that have nothing to do with MockServer. go-httpbin, the bad chains and
 // the hostile responses all run against this repository's own containers, and how OkHttp
 // handles them on Java 8 is a question worth an answer.
-val mockServerTestPattern =
-  listOf(
-    "**/BasicMockServerTest.class",
-    "**/BasicProxyTest.class",
-    "**/SocksProxyTest.class",
-  )
+val mockServerSuites = suites("BasicMockServerTest", "BasicProxyTest", "SocksProxyTest")
 
 // `-PtestJavaVersion`, as the root build reads it. BasicLoomTest is already excluded from
-// `test` and is `@EnabledForJreRange(min = JAVA_21)` besides, so it needs nothing here.
+// `test` and disables itself below 21 besides, so it needs nothing here.
 val testJavaVersion =
   providers
     .gradleProperty("testJavaVersion")
@@ -131,9 +130,9 @@ tasks.test {
   systemProperty("testbed.tlspolicy.report", tlsPolicy.get().asFile.absolutePath)
   outputs.file(tlsPolicy)
 
-  exclude(loomTestPattern, hostileTestPattern, *postQuantumTestPattern)
+  (loomSuites + hostileSuites + postQuantumSuites).forEach(filter::excludeTestsMatching)
   if (!mockServerRuns) {
-    exclude(mockServerTestPattern)
+    mockServerSuites.forEach(filter::excludeTestsMatching)
     doFirst {
       logger.lifecycle("Skipping the MockServer suites: its client is Java 17 bytecode, and this run is on $testJavaVersion")
     }
@@ -147,12 +146,10 @@ val loomTest = tasks.register<Test>("loomTest") {
   val testSourceSet = sourceSets.test.get()
   testClassesDirs = testSourceSet.output.classesDirs
   classpath = testSourceSet.runtimeClasspath
-  include(loomTestPattern)
+  loomSuites.forEach(filter::includeTestsMatching)
 
-  // Virtual threads are the whole subject, and BasicLoomTest says so itself with
-  // `@EnabledForJreRange(min = JAVA_21)`. Below that the task can only produce an empty run —
-  // or worse, since the class it would load reaches MockServer, a resolution failure dressed
-  // up as a Loom result.
+  // Virtual threads are the whole subject, and BasicLoomTest disables itself below 21. There the
+  // task could only produce an empty run.
   enabled = testJavaVersion >= 21
 
   ignoreFailures = true
@@ -166,7 +163,7 @@ val hostileTest =
     val testSourceSet = sourceSets.test.get()
     testClassesDirs = testSourceSet.output.classesDirs
     classpath = testSourceSet.runtimeClasspath
-    include(hostileTestPattern)
+    hostileSuites.forEach(filter::includeTestsMatching)
 
     ignoreFailures = true
   }
@@ -179,7 +176,7 @@ val postQuantumTest =
     val testSourceSet = sourceSets.test.get()
     testClassesDirs = testSourceSet.output.classesDirs
     classpath = testSourceSet.runtimeClasspath
-    include(*postQuantumTestPattern)
+    postQuantumSuites.forEach(filter::includeTestsMatching)
 
     val namedGroups = layout.buildDirectory.file("test-results/namedgroups-postQuantumTest.json")
     systemProperty("testbed.namedgroups.report", namedGroups.get().asFile.absolutePath)
@@ -207,13 +204,11 @@ dependencies {
   // X25519MLKEM768, where JSSE needs Java 20 for the first and a JDK with hybrid key exchange for the second.
   testImplementation(libs.conscrypt.openjdk.uber)
 
-  testImplementation(libs.junit.jupiter.api)
-  testImplementation(libs.junit.jupiter.params)
-  testRuntimeOnly(libs.junit.jupiter.engine)
-  testRuntimeOnly(libs.junit.platform.launcher)
+  testImplementation(libs.testballoon.core)
+  // The exception TestBalloon reports as a skipped test rather than a failed one.
+  testImplementation(libs.opentest4j)
   testImplementation(libs.assertk)
   testImplementation(libs.testcontainers)
-  testImplementation(libs.testcontainers.junit5)
   testImplementation(libs.mockserver)
   testImplementation(libs.mockserver.client)
 }

@@ -15,10 +15,13 @@
  */
 package okhttp.testbed.containers
 
+import assertk.assertFailure
 import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.isEqualTo
 import assertk.assertions.isIn
+import assertk.assertions.isInstanceOf
+import de.infix.testBalloon.framework.core.testSuite
 import javax.net.ssl.SSLException
 import okhttp.testbed.containers.NamedGroupsFixture.Companion.CHROME_GROUPS
 import okhttp.testbed.containers.NamedGroupsFixture.Companion.SECP256R1
@@ -27,11 +30,6 @@ import okhttp.testbed.containers.NamedGroupsFixture.Companion.X25519MLKEM768
 import okhttp.testbed.containers.NamedGroupsFixture.Companion.helloRetryRequest
 import okhttp.testbed.containers.NamedGroupsFixture.Companion.negotiatedGroup
 import okhttp.testbed.containers.NamedGroupsFixture.Companion.offeredGroups
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * Named groups (TLS 1.3 `supported_groups`) chosen by the caller, through a published OkHttp.
@@ -56,74 +54,60 @@ import org.testcontainers.junit.jupiter.Testcontainers
  *    What it does with a post-quantum list is [NamedGroupsReportTest]'s question, and whether the
  *    JDK alone reaches the `pqc` listener is [PostQuantumTest]'s.
  */
-@Testcontainers
-class NamedGroupsTest {
-  private val fixture = NamedGroupsFixture(server)
+val NamedGroupsTest by testSuite {
+  testFixture { NamedGroupsFixture() } asContextForAll {
+    test("conscryptNegotiatesPostQuantum") {
+      val report = report(conscryptClient(X25519MLKEM768), TestServer.PQC_PORT)
 
-  @Test
-  fun conscryptNegotiatesPostQuantum() {
-    val report = fixture.report(fixture.conscryptClient(X25519MLKEM768), TestServer.PQC_PORT)
-
-    assertThat(report.offeredGroups(), name = "offered").containsExactly(X25519MLKEM768)
-    assertThat(report.negotiatedGroup(), name = "negotiated").isEqualTo(X25519MLKEM768)
-  }
-
-  /** Conscrypt offers the hybrid by default, so offering only classical groups proves the setting applied. */
-  @Test
-  fun conscryptOffersOnlyTheConfiguredGroups() {
-    val report = fixture.report(fixture.conscryptClient(X25519, SECP256R1), TestServer.TLS13_PORT)
-
-    assertThat(report.offeredGroups(), name = "offered").containsExactly("X25519", "CurveP256")
-    assertThat(report.negotiatedGroup(), name = "negotiated").isEqualTo("X25519")
-  }
-
-  @Test
-  fun conscryptClassicalOnlyIsRefusedByPostQuantumServer() {
-    val client = fixture.conscryptClient(X25519)
-
-    assertThrows<SSLException> {
-      fixture.report(client, TestServer.PQC_PORT)
+      assertThat(report.offeredGroups(), name = "offered").containsExactly(X25519MLKEM768)
+      assertThat(report.negotiatedGroup(), name = "negotiated").isEqualTo(X25519MLKEM768)
     }
-  }
 
-  /**
-   * The control for [NamedGroupsReportTest]'s round-trip question. Conscrypt, like Chrome, sends a
-   * second key share for X25519 beside the hybrid, so a server that hasn't adopted X25519MLKEM768
-   * still answers the first ClientHello. If this fails, the fixture's HelloRetryRequest flag is
-   * wrong, and the JSSE answer can't be trusted either.
-   */
-  @Test
-  fun conscryptPostQuantumFirstNeedsNoRetryAgainstAClassicalServer() {
-    val report = fixture.report(fixture.conscryptClient(*CHROME_GROUPS), TestServer.CLASSICAL_PORT)
+    /* Conscrypt offers the hybrid by default, so offering only classical groups proves the setting applied. */
+    test("conscryptOffersOnlyTheConfiguredGroups") {
+      val report = report(conscryptClient(X25519, SECP256R1), TestServer.TLS13_PORT)
 
-    assertThat(report.offeredGroups(), name = "offered").containsExactly(X25519MLKEM768, "X25519", "CurveP256", "CurveP384")
-    assertThat(report.negotiatedGroup(), name = "negotiated").isEqualTo("X25519")
-    assertThat(report.helloRetryRequest(), name = "helloRetryRequest").isEqualTo(false)
-  }
-
-  @Test
-  fun jsseOffersOnlyTheConfiguredGroups() {
-    val report = fixture.report(fixture.jsseClient(SECP256R1, X25519), TestServer.TLS13_PORT)
-
-    // Order too: the client's preference is the order it was configured in. Which of them is used
-    // is the server's choice, not the client's: JSSE sends a key share for both, and Go takes X25519.
-    assertThat(report.offeredGroups(), name = "offered").containsExactly("CurveP256", "X25519")
-    assertThat(report.negotiatedGroup(), name = "negotiated").isIn("CurveP256", "X25519")
-  }
-
-  @Test
-  fun jsseClassicalOnlyIsRefusedByPostQuantumServer() {
-    val client = fixture.jsseClient(X25519)
-
-    assertThrows<SSLException> {
-      fixture.report(client, TestServer.PQC_PORT)
+      assertThat(report.offeredGroups(), name = "offered").containsExactly("X25519", "CurveP256")
+      assertThat(report.negotiatedGroup(), name = "negotiated").isEqualTo("X25519")
     }
-  }
 
-  companion object {
-    /** One container for the class: every case here reads, and none can affect the next. */
-    @Container
-    @JvmStatic
-    val server: GenericContainer<*> = TestServer.container()
+    test("conscryptClassicalOnlyIsRefusedByPostQuantumServer") {
+      val client = conscryptClient(X25519)
+
+      assertFailure {
+        report(client, TestServer.PQC_PORT)
+      }.isInstanceOf<SSLException>()
+    }
+
+    /*
+     * The control for [NamedGroupsReportTest]'s round-trip question. Conscrypt, like Chrome, sends a
+     * second key share for X25519 beside the hybrid, so a server that hasn't adopted X25519MLKEM768
+     * still answers the first ClientHello. If this fails, the fixture's HelloRetryRequest flag is
+     * wrong, and the JSSE answer can't be trusted either.
+     */
+    test("conscryptPostQuantumFirstNeedsNoRetryAgainstAClassicalServer") {
+      val report = report(conscryptClient(*CHROME_GROUPS), TestServer.CLASSICAL_PORT)
+
+      assertThat(report.offeredGroups(), name = "offered").containsExactly(X25519MLKEM768, "X25519", "CurveP256", "CurveP384")
+      assertThat(report.negotiatedGroup(), name = "negotiated").isEqualTo("X25519")
+      assertThat(report.helloRetryRequest(), name = "helloRetryRequest").isEqualTo(false)
+    }
+
+    test("jsseOffersOnlyTheConfiguredGroups") {
+      val report = report(jsseClient(SECP256R1, X25519), TestServer.TLS13_PORT)
+
+      // Order too: the client's preference is the order it was configured in. Which of them is used
+      // is the server's choice, not the client's: JSSE sends a key share for both, and Go takes X25519.
+      assertThat(report.offeredGroups(), name = "offered").containsExactly("CurveP256", "X25519")
+      assertThat(report.negotiatedGroup(), name = "negotiated").isIn("CurveP256", "X25519")
+    }
+
+    test("jsseClassicalOnlyIsRefusedByPostQuantumServer") {
+      val client = jsseClient(X25519)
+
+      assertFailure {
+        report(client, TestServer.PQC_PORT)
+      }.isInstanceOf<SSLException>()
+    }
   }
 }

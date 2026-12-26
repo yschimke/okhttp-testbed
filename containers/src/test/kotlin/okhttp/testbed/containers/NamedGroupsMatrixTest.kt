@@ -15,6 +15,7 @@
  */
 package okhttp.testbed.containers
 
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.IOException
 import okhttp.testbed.containers.NamedGroupsFixture.Companion.CHROME_GROUPS
 import okhttp.testbed.containers.NamedGroupsFixture.Companion.SECP256R1
@@ -25,12 +26,6 @@ import okhttp.testbed.containers.NamedGroupsFixture.Companion.offeredGroups
 import okhttp.testbed.containers.NamedGroupsFixture.Provider
 import okhttp.testbed.containers.NamedGroupsReport.Observation
 import okhttp.testbed.containers.NamedGroupsReport.Outcome
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.MethodSource
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * The same named-group probes on every provider and every JDK in the matrix, recorded side by side
@@ -54,91 +49,83 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * platform did, so a difference between two JDKs reads as a difference rather than a red cell.
  * Probes a platform can't run are recorded as unsupported and skipped.
  */
-@Testcontainers
-class NamedGroupsMatrixTest {
-  private val fixture = NamedGroupsFixture(server)
-
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("probes")
-  fun probe(probe: Probe) {
-    val unsupported = probe.provider.unsupportedReason(configuresGroups = probe.namedGroups != null)
-    if (unsupported != null) {
-      NamedGroupsReport.record(probe.observation(Outcome.UNSUPPORTED, detail = unsupported))
-      assumeTrue(false, unsupported)
-    }
-
-    val observation =
-      try {
-        val report = fixture.report(fixture.client(probe.provider, probe.namedGroups), probe.listener.port)
-        probe.observation(
-          Outcome.CONNECTED,
-          offered = report.offeredGroups(),
-          negotiated = report.negotiatedGroup(),
-          helloRetryRequest = report.helloRetryRequest(),
-        )
-      } catch (e: IOException) {
-        probe.observation(Outcome.REFUSED, detail = "${e.javaClass.simpleName}: ${e.message.orEmpty()}")
-      }
-
-    NamedGroupsReport.record(observation)
-  }
-
-  /** test-server's listeners, by what each one accepts. */
-  enum class Listener(
-    val label: String,
-    val port: Int,
-  ) {
-    ANY("any group", TestServer.TLS13_PORT),
-    CLASSICAL("classical only", TestServer.CLASSICAL_PORT),
-    POST_QUANTUM("X25519MLKEM768 only", TestServer.PQC_PORT),
-  }
-
-  data class Probe(
-    val provider: Provider,
-    val configuration: String,
-    /** Null to leave the provider's default alone. */
-    val namedGroups: List<String>?,
-    val listener: Listener,
-  ) {
-    fun observation(
-      outcome: Outcome,
-      offered: List<String> = emptyList(),
-      negotiated: String? = null,
-      helloRetryRequest: Boolean? = null,
-      detail: String = "",
-    ) = Observation(
-      provider = provider.label,
-      configuration = configuration,
-      listener = listener.label,
-      outcome = outcome,
-      offered = offered,
-      negotiated = negotiated,
-      helloRetryRequest = helloRetryRequest,
-      detail = detail,
-    )
-
-    override fun toString() = "${provider.label}, $configuration, ${listener.label}"
-  }
-
-  companion object {
-    /** The configurations, in the order the site lists them. */
-    private val configurations: List<Pair<String, List<String>?>> =
-      listOf(
-        "default" to null,
-        "Chrome's list" to CHROME_GROUPS.toList(),
-        "unknown name first" to listOf("FutureGroup", X25519, SECP256R1),
-      )
-
-    @JvmStatic
-    fun probes(): List<Probe> =
-      Provider.values().flatMap { provider ->
-        configurations.flatMap { (configuration, namedGroups) ->
-          Listener.values().map { listener -> Probe(provider, configuration, namedGroups, listener) }
+val NamedGroupsMatrixTest by testSuite {
+  testFixture { NamedGroupsFixture() } asContextForAll {
+    for (probe in probes()) {
+      test("$probe") {
+        val unsupported = probe.provider.unsupportedReason(configuresGroups = probe.namedGroups != null)
+        if (unsupported != null) {
+          NamedGroupsReport.record(probe.observation(Outcome.UNSUPPORTED, detail = unsupported))
+          assumeTrue(false, unsupported)
         }
-      }
 
-    @Container
-    @JvmStatic
-    val server: GenericContainer<*> = TestServer.container()
+        val observation =
+          try {
+            val report = report(client(probe.provider, probe.namedGroups), probe.listener.port)
+            probe.observation(
+              Outcome.CONNECTED,
+              offered = report.offeredGroups(),
+              negotiated = report.negotiatedGroup(),
+              helloRetryRequest = report.helloRetryRequest(),
+            )
+          } catch (e: IOException) {
+            probe.observation(Outcome.REFUSED, detail = "${e.javaClass.simpleName}: ${e.message.orEmpty()}")
+          }
+
+        NamedGroupsReport.record(observation)
+      }
+    }
   }
+}
+
+/** The configurations, in the order the site lists them. */
+private val configurations: List<Pair<String, List<String>?>> =
+  listOf(
+    "default" to null,
+    "Chrome's list" to CHROME_GROUPS.toList(),
+    "unknown name first" to listOf("FutureGroup", X25519, SECP256R1),
+  )
+
+private fun probes(): List<Probe> =
+  Provider.values().flatMap { provider ->
+    configurations.flatMap { (configuration, namedGroups) ->
+      Listener.values().map { listener -> Probe(provider, configuration, namedGroups, listener) }
+    }
+  }
+
+/** test-server's listeners, by what each one accepts. */
+private enum class Listener(
+  val label: String,
+  val port: Int,
+) {
+  ANY("any group", TestServer.TLS13_PORT),
+  CLASSICAL("classical only", TestServer.CLASSICAL_PORT),
+  POST_QUANTUM("X25519MLKEM768 only", TestServer.PQC_PORT),
+}
+
+private data class Probe(
+  val provider: Provider,
+  val configuration: String,
+  /** Null to leave the provider's default alone. */
+  val namedGroups: List<String>?,
+  val listener: Listener,
+) {
+  fun observation(
+    outcome: Outcome,
+    offered: List<String> = emptyList(),
+    negotiated: String? = null,
+    helloRetryRequest: Boolean? = null,
+    detail: String = "",
+  ) = Observation(
+    provider = provider.label,
+    configuration = configuration,
+    listener = listener.label,
+    outcome = outcome,
+    offered = offered,
+    negotiated = negotiated,
+    helloRetryRequest = helloRetryRequest,
+    detail = detail,
+  )
+
+  override fun toString() = "${provider.label}, $configuration, ${listener.label}"
 }
