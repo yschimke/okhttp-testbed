@@ -233,7 +233,10 @@ def parse_suite(
     if root.tag == "testsuites":
         root = root.find("testsuite") or root
 
-    simple_name = root.get("name", path.stem).rsplit(".", 1)[-1]
+    # TestBalloon marks a top-level suite with a `suite_` prefix. Without it the name is the path of
+    # the file the suite is in, as a JUnit class name is, which is what the page links to.
+    class_name = root.get("name", "").removeprefix("suite_")
+    simple_name = (class_name or path.stem).rsplit(".", 1)[-1]
 
     cases = []
     for case in root.iter("testcase"):
@@ -279,7 +282,7 @@ def parse_suite(
                 # Kept so a name on the page can still be found in the XML it came from.
                 "rawName": raw_name,
                 "expectedReason": reason,
-                "className": case.get("classname", ""),
+                "className": case.get("classname", "").removeprefix("suite_"),
                 "status": status,
                 "timeSeconds": float(case.get("time") or 0.0),
                 "message": message,
@@ -290,7 +293,7 @@ def parse_suite(
 
     return {
         "name": f"{simple_name} · {variant}" if variant else simple_name,
-        "className": root.get("name", ""),
+        "className": class_name,
         "workflow": workflow,
         "runUrl": run_url,
         "task": task,
