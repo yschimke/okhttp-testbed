@@ -19,20 +19,11 @@ import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNotNull
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.IOException
 import okhttp3.ConnectionSpec
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.TlsVersion
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.decodeCertificatePem
-import org.junit.jupiter.api.BeforeAll
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestInstance
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * What a `ConnectionSpec` actually promises, against a server pinned to one version per port.
@@ -54,152 +45,114 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * refused TLS 1.0" would credit the client library for the platform's work, and would keep
  * passing on a JDK where the spec had stopped doing anything at all.
  */
-@Testcontainers
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class ConnectionSpecTest {
-  private lateinit var certificates: HandshakeCertificates
+val ConnectionSpecTest by testSuite {
+  testFixture { ConnectionSpecFixture() } asContextForAll {
+    /*
+     * The modern versions connect under the strictest spec, and report themselves honestly.
+     *
+     * `Handshake.tlsVersion()` has to name the version the listener pins, or the fixture and the
+     * client disagree about what just happened — which would make every other case here unreadable.
+     * The negotiated suite also has to be one the spec offered: a suite from outside the list would
+     * mean the spec was advisory rather than applied.
+     */
+    test("restrictedTlsConnectsToTls12") {
+      val handshake = handshake(TestServer.TLS12_PORT, ConnectionSpec.RESTRICTED_TLS)
 
-  @BeforeAll
-  fun trustTheFixtureCA() {
-    val caPem =
-      OkHttpClient()
-        .newCall(
-          Request
-            .Builder()
-            .url("http://${server.host}:${server.getMappedPort(TestServer.PLAIN_PORT)}/ca.pem")
-            .build(),
-        ).execute()
-        .use { response ->
-          check(response.code == 200) { "the fixture CA is not being served: HTTP ${response.code}" }
-          response.body.string()
+      assertThat(handshake.tlsVersion, name = "negotiated version").isEqualTo(TlsVersion.TLS_1_2)
+      assertThat(
+        ConnectionSpec.RESTRICTED_TLS.cipherSuites,
+        name = "the negotiated suite is one RESTRICTED_TLS offered",
+      ).isNotNull().contains(handshake.cipherSuite)
+    }
+
+    test("restrictedTlsConnectsToTls13") {
+      val handshake = handshake(TestServer.TLS13_PORT, ConnectionSpec.RESTRICTED_TLS)
+
+      assertThat(handshake.tlsVersion, name = "negotiated version").isEqualTo(TlsVersion.TLS_1_3)
+    }
+
+    /*
+     * The obsolete versions are unreachable. See the note on the suite about who does the refusing.
+     */
+    test("restrictedTlsRefusesTls10") {
+      assertThat(failureAgainst(TestServer.TLS10_PORT, ConnectionSpec.RESTRICTED_TLS), name = "TLS 1.0")
+        .isNotNull()
+    }
+
+    test("restrictedTlsRefusesTls11") {
+      assertThat(failureAgainst(TestServer.TLS11_PORT, ConnectionSpec.RESTRICTED_TLS), name = "TLS 1.1")
+        .isNotNull()
+    }
+
+    /*
+     * `MODERN_TLS` reaches the versions it documents.
+     *
+     * Both listeners, in one case, because the interesting property is that the looser spec reaches
+     * *both* current versions rather than settling on one. Each listener pins its version, so the
+     * expected answer is exact rather than a range.
+     */
+    test("modernTlsReachesBothCurrentVersions") {
+      val versions =
+        listOf(TestServer.TLS12_PORT, TestServer.TLS13_PORT).map {
+          handshake(it, ConnectionSpec.MODERN_TLS).tlsVersion
         }
 
-    certificates =
-      HandshakeCertificates
-        .Builder()
-        .addTrustedCertificate(caPem.decodeCertificatePem())
-        .build()
+      assertThat(versions[0], name = "MODERN_TLS on the 1.2 listener").isEqualTo(TlsVersion.TLS_1_2)
+      assertThat(versions[1], name = "MODERN_TLS on the 1.3 listener").isEqualTo(TlsVersion.TLS_1_3)
+    }
+
+    /*
+     * A spec with nothing in common with the server fails, and says something.
+     *
+     * The failure mode worth guarding against is a bare `SocketException: connection reset` — true,
+     * useless, and indistinguishable from the server having gone away. A spec pinned to 1.3 against
+     * a listener pinned to 1.2 has an empty intersection by construction, so this is the cleanest
+     * possible version of the question.
+     */
+    test("anEmptyIntersectionFailsWithSomethingToRead") {
+      val onlyTls13 =
+        ConnectionSpec
+          .Builder(ConnectionSpec.RESTRICTED_TLS)
+          .tlsVersions(TlsVersion.TLS_1_3)
+          .build()
+
+      val failure = failureAgainst(TestServer.TLS12_PORT, onlyTls13)
+
+      assertThat(failure, name = "1.3-only spec against a 1.2-only listener").isNotNull()
+      // Not the exact wording, which is the platform's. That there is any wording at all is the
+      // assertion: a caller with an empty message cannot tell this from a network failure.
+      assertThat(failure!!.message.orEmpty().isNotEmpty(), name = "the failure explains itself").isEqualTo(true)
+    }
   }
+}
 
-  /**
-   * The modern versions connect under the strictest spec, and report themselves honestly.
-   *
-   * `Handshake.tlsVersion()` has to name the version the listener pins, or the fixture and the
-   * client disagree about what just happened — which would make every other case here unreadable.
-   * The negotiated suite also has to be one the spec offered: a suite from outside the list would
-   * mean the spec was advisory rather than applied.
-   */
-  @Test
-  fun restrictedTlsConnectsToTls12() {
-    val handshake = handshake(TestServer.TLS12_PORT, ConnectionSpec.RESTRICTED_TLS)
-
-    assertThat(handshake.tlsVersion, name = "negotiated version").isEqualTo(TlsVersion.TLS_1_2)
-    assertThat(
-      ConnectionSpec.RESTRICTED_TLS.cipherSuites,
-      name = "the negotiated suite is one RESTRICTED_TLS offered",
-    ).isNotNull().contains(handshake.cipherSuite)
-  }
-
-  @Test
-  fun restrictedTlsConnectsToTls13() {
-    val handshake = handshake(TestServer.TLS13_PORT, ConnectionSpec.RESTRICTED_TLS)
-
-    assertThat(handshake.tlsVersion, name = "negotiated version").isEqualTo(TlsVersion.TLS_1_3)
-  }
-
-  /**
-   * The obsolete versions are unreachable. See the note on the class about who does the refusing.
-   */
-  @Test
-  fun restrictedTlsRefusesTls10() {
-    assertThat(failureAgainst(TestServer.TLS10_PORT, ConnectionSpec.RESTRICTED_TLS), name = "TLS 1.0")
-      .isNotNull()
-  }
-
-  @Test
-  fun restrictedTlsRefusesTls11() {
-    assertThat(failureAgainst(TestServer.TLS11_PORT, ConnectionSpec.RESTRICTED_TLS), name = "TLS 1.1")
-      .isNotNull()
-  }
-
-  /**
-   * `MODERN_TLS` reaches the versions it documents.
-   *
-   * Both listeners, in one case, because the interesting property is that the looser spec reaches
-   * *both* current versions rather than settling on one. Each listener pins its version, so the
-   * expected answer is exact rather than a range.
-   */
-  @Test
-  fun modernTlsReachesBothCurrentVersions() {
-    val versions =
-      listOf(TestServer.TLS12_PORT, TestServer.TLS13_PORT).map {
-        handshake(it, ConnectionSpec.MODERN_TLS).tlsVersion
-      }
-
-    assertThat(versions[0], name = "MODERN_TLS on the 1.2 listener").isEqualTo(TlsVersion.TLS_1_2)
-    assertThat(versions[1], name = "MODERN_TLS on the 1.3 listener").isEqualTo(TlsVersion.TLS_1_3)
-  }
-
-  /**
-   * A spec with nothing in common with the server fails, and says something.
-   *
-   * The failure mode worth guarding against is a bare `SocketException: connection reset` — true,
-   * useless, and indistinguishable from the server having gone away. A spec pinned to 1.3 against
-   * a listener pinned to 1.2 has an empty intersection by construction, so this is the cleanest
-   * possible version of the question.
-   */
-  @Test
-  fun anEmptyIntersectionFailsWithSomethingToRead() {
-    val onlyTls13 =
-      ConnectionSpec
-        .Builder(ConnectionSpec.RESTRICTED_TLS)
-        .tlsVersions(TlsVersion.TLS_1_3)
-        .build()
-
-    val failure = failureAgainst(TestServer.TLS12_PORT, onlyTls13)
-
-    assertThat(failure, name = "1.3-only spec against a 1.2-only listener").isNotNull()
-    // Not the exact wording, which is the platform's. That there is any wording at all is the
-    // assertion: a caller with an empty message cannot tell this from a network failure.
-    assertThat(failure!!.message.orEmpty().isNotEmpty(), name = "the failure explains itself").isEqualTo(true)
-  }
-
-  private fun clientFor(spec: ConnectionSpec) =
-    OkHttpClient
-      .Builder()
-      .sslSocketFactory(certificates.sslSocketFactory(), certificates.trustManager)
+private class ConnectionSpecFixture : TestServerFixture() {
+  fun clientFor(spec: ConnectionSpec) =
+    trustingClient()
+      .newBuilder()
       .connectionSpecs(listOf(spec))
       .build()
 
-  private fun handshake(
+  fun handshake(
     port: Int,
     spec: ConnectionSpec,
   ) = clientFor(spec)
-    .newCall(Request.Builder().url(urlFor(port)).build())
+    .newCall(Request.Builder().url(tlsUrl("/health", port)).build())
     .execute()
     .use { response ->
       check(response.code == 200) { "port $port answered HTTP ${response.code}" }
       checkNotNull(response.handshake) { "port $port completed without a handshake" }
     }
 
-  private fun failureAgainst(
+  fun failureAgainst(
     port: Int,
     spec: ConnectionSpec,
   ): IOException? =
     try {
-      clientFor(spec).newCall(Request.Builder().url(urlFor(port)).build()).execute().use {
+      clientFor(spec).newCall(Request.Builder().url(tlsUrl("/health", port)).build()).execute().use {
         throw AssertionError("port $port accepted a connection it should have refused: HTTP ${it.code}")
       }
     } catch (e: IOException) {
       e
     }
-
-  private fun urlFor(port: Int) = "https://${server.host}:${server.getMappedPort(port)}/health".toHttpUrl()
-
-  companion object {
-    /** One container for the class: every case here reads, and none can affect the next. */
-    @Container
-    @JvmStatic
-    val server: GenericContainer<*> = TestServer.container()
-  }
 }

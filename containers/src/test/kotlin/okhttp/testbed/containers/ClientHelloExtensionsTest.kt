@@ -19,17 +19,8 @@ import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNotEmpty
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
+import de.infix.testBalloon.framework.core.testSuite
 import okhttp3.Request
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.decodeCertificatePem
-import org.junit.jupiter.api.BeforeAll
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestInstance
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * The extensions OkHttp's ClientHello carried, as `test-server` saw them.
@@ -50,87 +41,50 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * rather than about the platform: the list is recorded at all, it carries the two extensions no
  * TLS 1.3 handshake can omit, and the ECH flag agrees with the list it was derived from.
  */
-@Testcontainers
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class ClientHelloExtensionsTest {
-  private lateinit var client: OkHttpClient
+val ClientHelloExtensionsTest by testSuite {
+  testFixture { ClientHelloExtensionsFixture() } asContextForAll {
+    test("theOfferCarriesItsExtensionList") {
+      val extensions = report().extensions()
 
-  @BeforeAll
-  fun trustTheFixtureCA() {
-    val caPem =
-      OkHttpClient()
-        .newCall(Request.Builder().url(plainUrl("/ca.pem")).build())
-        .execute()
-        .use { response ->
-          check(response.code == 200) { "the fixture CA is not being served: HTTP ${response.code}" }
-          response.body.string()
-        }
+      assertThat(extensions, name = "extensions offered").isNotEmpty()
 
-    val certificates =
-      HandshakeCertificates
-        .Builder()
-        .addTrustedCertificate(caPem.decodeCertificatePem())
-        .build()
+      // The one extension a TLS 1.3 handshake cannot do without: 1.3 is negotiated through
+      // supported_versions rather than the record header, and the report says 1.3 was negotiated.
+      // Anything beyond it is the platform's business and is recorded rather than required.
+      //
+      // `server_name` is deliberately not among them, though every ClientHello on the internet
+      // carries one. The fixture is reached as `localhost`, and the JDK omits SNI for a name with
+      // no dot in it — so asserting it here would be asserting a fact about the container's
+      // address rather than about OkHttp. It is in the record either way.
+      assertThat(extensions, name = "extensions offered").contains("supported_versions")
+    }
 
-    client =
-      OkHttpClient
-        .Builder()
-        .sslSocketFactory(certificates.sslSocketFactory(), certificates.trustManager)
-        .build()
+    /*
+     * The flag is derived from the list, so the two disagreeing means the server's own reporting
+     * is wrong — the one thing here that would make the GREASE record untrustworthy without
+     * looking untrustworthy.
+     */
+    test("theEchFlagAgreesWithTheExtensionList") {
+      val body = report()
+
+      val offered = Regex("\"encryptedClientHelloOffered\"\\s*:\\s*(true|false)").find(body)?.groupValues?.get(1)
+
+      assertThat(offered, name = "encryptedClientHelloOffered")
+        .isEqualTo(body.extensions().contains("encrypted_client_hello").toString())
+    }
   }
+}
 
-  @Test
-  fun theOfferCarriesItsExtensionList() {
-    val extensions = report().extensions()
-
-    assertThat(extensions, name = "extensions offered").isNotEmpty()
-
-    // The one extension a TLS 1.3 handshake cannot do without: 1.3 is negotiated through
-    // supported_versions rather than the record header, and the report says 1.3 was negotiated.
-    // Anything beyond it is the platform's business and is recorded rather than required.
-    //
-    // `server_name` is deliberately not among them, though every ClientHello on the internet
-    // carries one. The fixture is reached as `localhost`, and the JDK omits SNI for a name with
-    // no dot in it — so asserting it here would be asserting a fact about the container's
-    // address rather than about OkHttp. It is in the record either way.
-    assertThat(extensions, name = "extensions offered").contains("supported_versions")
-  }
-
-  /**
-   * The flag is derived from the list, so the two disagreeing means the server's own reporting
-   * is wrong — the one thing here that would make the GREASE record untrustworthy without
-   * looking untrustworthy.
-   */
-  @Test
-  fun theEchFlagAgreesWithTheExtensionList() {
-    val body = report()
-
-    val offered = Regex("\"encryptedClientHelloOffered\"\\s*:\\s*(true|false)").find(body)?.groupValues?.get(1)
-
-    assertThat(offered, name = "encryptedClientHelloOffered")
-      .isEqualTo(body.extensions().contains("encrypted_client_hello").toString())
-  }
-
+private class ClientHelloExtensionsFixture : TestServerFixture() {
   /** The `/tls` body, raw. Two fields do not justify a JSON dependency — as in `ClientHelloTest`. */
-  private fun report(): String =
+  fun report(): String =
     client.newCall(Request.Builder().url(tlsUrl("/tls")).build()).execute().use { response ->
       check(response.code == 200) { "/tls answered HTTP ${response.code}" }
       response.body.string()
     }
 
-  private fun String.extensions(): List<String> {
+  fun String.extensions(): List<String> {
     val array = Regex("\"extensions\"\\s*:\\s*\\[([^\\]]*)]").find(this)?.groupValues?.get(1).orEmpty()
     return Regex("\"([^\"]*)\"").findAll(array).map { it.groupValues[1] }.toList()
-  }
-
-  private fun plainUrl(path: String) = "http://${server.host}:${server.getMappedPort(TestServer.PLAIN_PORT)}$path".toHttpUrl()
-
-  private fun tlsUrl(path: String) = "https://${server.host}:${server.getMappedPort(TestServer.TLS_PORT)}$path".toHttpUrl()
-
-  companion object {
-    /** One container for the class: every case here reads, and none can affect the next. */
-    @Container
-    @JvmStatic
-    val server: GenericContainer<*> = TestServer.container()
   }
 }

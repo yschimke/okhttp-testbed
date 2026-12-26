@@ -19,21 +19,10 @@ import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
 import assertk.assertions.isNotNull
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.IOException
 import javax.net.ssl.SSLException
-import okhttp3.HttpUrl.Companion.toHttpUrl
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.decodeCertificatePem
-import org.junit.jupiter.api.BeforeAll
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestInstance
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.ValueSource
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * What OkHttp does with a certificate chain it should refuse.
@@ -47,106 +36,47 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * repository — and OkHttp accepting any of these would be a genuine defect in the published
  * artifact rather than a fact about somebody's server.
  *
- * The positive control matters as much as the negatives: [goodChainIsAccepted] proves the same
+ * The positive control matters as much as the negatives: `goodChainIsAccepted` proves the same
  * client, trusting the same CA, does complete a handshake. Without it a broken fixture would
  * make every assertion below pass for the wrong reason.
  */
-@Testcontainers
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class BadChainTest {
-  private lateinit var client: OkHttpClient
+val BadChainTest by testSuite {
+  testFixture { TestServerFixture() } asContextForAll {
+    test("goodChainIsAccepted") {
+      client.newCall(Request.Builder().url(tlsUrl("/health")).build()).execute().use { response ->
+        assertThat(response.code).isEqualTo(200)
+      }
+    }
 
-  @BeforeAll
-  fun trustTheFixtureCA() {
-    // The CA is minted per process, so it has to be fetched rather than pinned — which is also
-    // why the plain port is exposed at all. okhttp-tls turns the PEM into a real trust manager;
-    // nothing here weakens verification, since verification is the thing under test.
-    val caPem =
-      OkHttpClient()
-        .newCall(Request.Builder().url(plainUrl("/ca.pem")).build())
-        .execute()
-        .use { response ->
-          check(response.code == 200) { "the fixture CA is not being served: HTTP ${response.code}" }
-          response.body.string()
-        }
+    for ((port, chain) in BAD_CHAINS) {
+      test("badChainIsRefused $chain") {
+        val failure =
+          try {
+            client.newCall(Request.Builder().url(tlsUrl("/health", port)).build()).execute().use {
+              null
+            }
+          } catch (e: IOException) {
+            e
+          }
 
-    val certificates =
-      HandshakeCertificates
-        .Builder()
-        .addTrustedCertificate(caPem.decodeCertificatePem())
-        .build()
-
-    client =
-      OkHttpClient
-        .Builder()
-        .sslSocketFactory(certificates.sslSocketFactory(), certificates.trustManager)
-        .build()
-  }
-
-  @Test
-  fun goodChainIsAccepted() {
-    client.newCall(Request.Builder().url(tlsUrl(TestServer.TLS_PORT, "/health")).build()).execute().use { response ->
-      assertThat(response.code).isEqualTo(200)
+        // An SSLException rather than a specific subclass: which one a client reports for a bad
+        // chain is the client's business, and pinning it here would turn a change in OkHttp's error
+        // reporting into a failure about certificate validation. That the handshake failed at all
+        // is the assertion.
+        assertThat(failure, name = "$chain must be refused")
+          .isNotNull()
+          .isInstanceOf(SSLException::class)
+      }
     }
   }
-
-  @ParameterizedTest
-  @ValueSource(
-    ints = [
-      TestServer.EXPIRED_PORT,
-      TestServer.WRONG_HOST_PORT,
-      TestServer.SELF_SIGNED_PORT,
-      TestServer.UNTRUSTED_ROOT_PORT,
-      TestServer.INCOMPLETE_CHAIN_PORT,
-    ],
-  )
-  fun badChainIsRefused(port: Int) {
-    val failure =
-      try {
-        client.newCall(Request.Builder().url(tlsUrl(port, "/health")).build()).execute().use {
-          null
-        }
-      } catch (e: IOException) {
-        e
-      }
-
-    // An SSLException rather than a specific subclass: which one a client reports for a bad
-    // chain is the client's business, and pinning it here would turn a change in OkHttp's error
-    // reporting into a failure about certificate validation. That the handshake failed at all
-    // is the assertion.
-    assertThat(failure, name = "${CHAIN_NAMES[port]} must be refused")
-      .isNotNull()
-      .isInstanceOf(SSLException::class)
-  }
-
-  private fun plainUrl(path: String) = "http://${server.host}:${server.getMappedPort(TestServer.PLAIN_PORT)}$path".toHttpUrl()
-
-  private fun tlsUrl(
-    port: Int,
-    path: String,
-  ) = "https://${server.host}:${server.getMappedPort(port)}$path".toHttpUrl()
-
-  companion object {
-    private val CHAIN_NAMES =
-      mapOf(
-        TestServer.EXPIRED_PORT to "expired",
-        TestServer.WRONG_HOST_PORT to "wrong-host",
-        TestServer.SELF_SIGNED_PORT to "self-signed",
-        TestServer.UNTRUSTED_ROOT_PORT to "untrusted-root",
-        TestServer.INCOMPLETE_CHAIN_PORT to "incomplete-chain",
-      )
-
-    /**
-     * One container for the whole class, which departs from the instance-per-test containers
-     * elsewhere in this module.
-     *
-     * It earns the departure: the server is read-only for these assertions — every test does a
-     * handshake and nothing else — and it is built from a Dockerfile rather than pulled, so
-     * starting it once per parameterised case would pay that cost six times over for a fixture
-     * no test can affect.
-     */
-    @Container
-    @JvmStatic
-    val server: GenericContainer<*> = TestServer.container()
-  }
 }
+
+/** Each listener that must be refused, by the name of what is wrong with its chain. */
+private val BAD_CHAINS =
+  mapOf(
+    TestServer.EXPIRED_PORT to "expired",
+    TestServer.WRONG_HOST_PORT to "wrong-host",
+    TestServer.SELF_SIGNED_PORT to "self-signed",
+    TestServer.UNTRUSTED_ROOT_PORT to "untrusted-root",
+    TestServer.INCOMPLETE_CHAIN_PORT to "incomplete-chain",
+  )

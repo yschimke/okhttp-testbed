@@ -17,16 +17,12 @@ package okhttp.testbed.containers
 
 import assertk.assertThat
 import assertk.assertions.isEqualTo
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import org.junit.jupiter.api.Test
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * How many times OkHttp sends a request the server killed under it.
@@ -44,14 +40,56 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * reaching the server. An application interceptor would see one call however many times it was
  * sent, which is exactly the blindness this test exists to remove.
  */
-@Testcontainers
-class HostileRetryTest {
-  @Container
-  val server: GenericContainer<*> = TestServer.container()
+val HostileRetryTest by testSuite {
+  val server = testFixture { TestServerFixture() }
 
-  private val attempts = AtomicInteger()
+  // A client per test, because each test counts from zero.
+  testFixture { AttemptCounter(server()) } asContextForEach {
+    test("postIsNotRetriedAfterAMidResponseReset") {
+      sendAndCount("/hostile/reset", post = true)
 
-  private val client =
+      assertThat(attempts.get(), name = "network attempts for one POST").isEqualTo(1)
+    }
+
+    /*
+     * The same reset against a `GET`.
+     *
+     * Retrying an idempotent request is usually defensible, but not here: `/hostile/reset` sends
+     * a status line, headers and part of a body before the RST, so a response head has already
+     * been received. Sending the request again at that point would be wrong whatever the method.
+     */
+    test("getIsNotRetriedAfterAMidResponseReset") {
+      sendAndCount("/hostile/reset", post = false)
+
+      assertThat(attempts.get(), name = "network attempts for one GET").isEqualTo(1)
+    }
+
+    /*
+     * The case where a retry is actually plausible, and the one that matters.
+     *
+     * `/hostile/no-response` accepts the connection, writes nothing at all and closes. No response
+     * head ever arrives, so a client cannot know whether the server processed the request — which
+     * is exactly the situation OkHttp's `retryOnConnectionFailure` exists for. Retrying an
+     * idempotent request here is reasonable; retrying a `POST` is how one payment becomes two.
+     *
+     * There is deliberately no `GET` counterpart. Retrying a `GET` here would be *correct*, so
+     * asserting a count for it would encode a preference as a regression, and a suite that goes
+     * amber for good behaviour teaches everyone to ignore the colour.
+     */
+    test("postIsNotRetriedWhenNoResponseArrives") {
+      sendAndCount("/hostile/no-response", post = true)
+
+      assertThat(attempts.get(), name = "network attempts for one POST with no response").isEqualTo(1)
+    }
+  }
+}
+
+private class AttemptCounter(
+  private val server: TestServerFixture,
+) {
+  val attempts = AtomicInteger()
+
+  val client =
     OkHttpClient
       .Builder()
       .addNetworkInterceptor { chain ->
@@ -59,54 +97,14 @@ class HostileRetryTest {
         chain.proceed(chain.request())
       }.build()
 
-  @Test
-  fun postIsNotRetriedAfterAMidResponseReset() {
-    sendAndCount("/hostile/reset", post = true)
-
-    assertThat(attempts.get(), name = "network attempts for one POST").isEqualTo(1)
-  }
-
-  /**
-   * The same reset against a `GET`.
-   *
-   * Retrying an idempotent request is usually defensible, but not here: `/hostile/reset` sends
-   * a status line, headers and part of a body before the RST, so a response head has already
-   * been received. Sending the request again at that point would be wrong whatever the method.
-   */
-  @Test
-  fun getIsNotRetriedAfterAMidResponseReset() {
-    sendAndCount("/hostile/reset", post = false)
-
-    assertThat(attempts.get(), name = "network attempts for one GET").isEqualTo(1)
-  }
-
-  /**
-   * The case where a retry is actually plausible, and the one that matters.
-   *
-   * `/hostile/no-response` accepts the connection, writes nothing at all and closes. No response
-   * head ever arrives, so a client cannot know whether the server processed the request — which
-   * is exactly the situation OkHttp's `retryOnConnectionFailure` exists for. Retrying an
-   * idempotent request here is reasonable; retrying a `POST` is how one payment becomes two.
-   *
-   * There is deliberately no `GET` counterpart. Retrying a `GET` here would be *correct*, so
-   * asserting a count for it would encode a preference as a regression, and a suite that goes
-   * amber for good behaviour teaches everyone to ignore the colour.
-   */
-  @Test
-  fun postIsNotRetriedWhenNoResponseArrives() {
-    sendAndCount("/hostile/no-response", post = true)
-
-    assertThat(attempts.get(), name = "network attempts for one POST with no response").isEqualTo(1)
-  }
-
-  private fun sendAndCount(
+  fun sendAndCount(
     path: String,
     post: Boolean,
   ) {
     val request =
       Request
         .Builder()
-        .url(url(path))
+        .url(server.plainUrl(path))
         .apply { if (post) post("payload".toRequestBody()) }
         .build()
 
@@ -116,6 +114,4 @@ class HostileRetryTest {
       // The failure is the point of the endpoint; how often we got there is what is under test.
     }
   }
-
-  private fun url(path: String) = "http://${server.host}:${server.getMappedPort(TestServer.hostilePort)}$path".toHttpUrl()
 }

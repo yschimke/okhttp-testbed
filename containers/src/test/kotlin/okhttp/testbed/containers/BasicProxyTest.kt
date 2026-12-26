@@ -18,40 +18,25 @@ package okhttp.testbed.containers
 import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.isEqualTo
+import de.infix.testBalloon.framework.core.testSuite
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URI
 import javax.net.ssl.HttpsURLConnection
+import okhttp.testbed.containers.MockServerFixture.Companion.trustMockServer
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import okhttp.testbed.containers.BasicMockServerTest.Companion.MOCKSERVER_IMAGE
-import okhttp.testbed.containers.BasicMockServerTest.Companion.trustMockServer
 import okio.buffer
 import okio.source
-import org.junit.jupiter.api.Test
-import org.mockserver.client.MockServerClient
 import org.mockserver.configuration.Configuration
 import org.mockserver.logging.MockServerLogger
-import org.mockserver.model.HttpRequest.request
-import org.mockserver.model.HttpResponse.response
-import org.mockserver.proxyconfiguration.ProxyConfiguration
 import org.mockserver.socket.tls.KeyStoreFactory
-import org.testcontainers.mockserver.MockServerContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
-@Testcontainers
-class BasicProxyTest {
-  @Container
-  val mockServer: MockServerContainer =
-    MockServerContainer(MOCKSERVER_IMAGE)
-      .withNetworkAliases("mockserver")
-
-  @Test
-  fun testOkHttpDirect() {
-    testRequest {
+val BasicProxyTest by testSuite {
+  testFixture { MockServerFixture() } asContextForAll {
+    test("testOkHttpDirect") {
       val client = OkHttpClient()
 
       val response =
@@ -63,17 +48,12 @@ class BasicProxyTest {
       assertThat(response.body.string()).contains("Peter the person")
       assertThat(response.protocol).isEqualTo(Protocol.HTTP_1_1)
     }
-  }
 
-  @Test
-  fun testOkHttpProxied() {
-    testRequest {
-      it.withProxyConfiguration(ProxyConfiguration.proxyConfiguration(ProxyConfiguration.Type.HTTP, it.remoteAddress()))
-
+    test("testOkHttpProxied") {
       val client =
         OkHttpClient
           .Builder()
-          .proxy(Proxy(Proxy.Type.HTTP, it.remoteAddress()))
+          .proxy(Proxy(Proxy.Type.HTTP, mockServerClient.remoteAddress()))
           .build()
 
       val response =
@@ -84,11 +64,8 @@ class BasicProxyTest {
 
       assertThat(response.body.string()).contains("Peter the person")
     }
-  }
 
-  @Test
-  fun testOkHttpSecureDirect() {
-    testRequest {
+    test("testOkHttpSecureDirect") {
       val client =
         OkHttpClient
           .Builder()
@@ -104,16 +81,13 @@ class BasicProxyTest {
       assertThat(response.body.string()).contains("Peter the person")
       assertThat(response.protocol).isEqualTo(Protocol.HTTP_2)
     }
-  }
 
-  @Test
-  fun testOkHttpSecureProxiedHttp1() {
-    testRequest {
+    test("testOkHttpSecureProxiedHttp1") {
       val client =
         OkHttpClient
           .Builder()
           .trustMockServer()
-          .proxy(Proxy(Proxy.Type.HTTP, it.remoteAddress()))
+          .proxy(Proxy(Proxy.Type.HTTP, mockServerClient.remoteAddress()))
           .protocols(listOf(Protocol.HTTP_1_1))
           .build()
 
@@ -126,11 +100,8 @@ class BasicProxyTest {
       assertThat(response.body.string()).contains("Peter the person")
       assertThat(response.protocol).isEqualTo(Protocol.HTTP_1_1)
     }
-  }
 
-  @Test
-  fun testUrlConnectionDirect() {
-    testRequest {
+    test("testUrlConnectionDirect") {
       val url = URI(mockServer.endpoint + "/person?name=peter").toURL()
 
       val connection = url.openConnection() as HttpURLConnection
@@ -142,15 +113,12 @@ class BasicProxyTest {
           .readUtf8(),
       ).contains("Peter the person")
     }
-  }
 
-  @Test
-  fun testUrlConnectionPlaintextProxied() {
-    testRequest {
+    test("testUrlConnectionPlaintextProxied") {
       val proxy =
         Proxy(
           Proxy.Type.HTTP,
-          it.remoteAddress(),
+          mockServerClient.remoteAddress(),
         )
 
       val url = URI(mockServer.endpoint + "/person?name=peter").toURL()
@@ -164,14 +132,11 @@ class BasicProxyTest {
           .readUtf8(),
       ).contains("Peter the person")
     }
-  }
 
-  @Test
-  fun testUrlConnectionSecureDirect() {
-    val keyStoreFactory = KeyStoreFactory(Configuration.configuration(), MockServerLogger())
-    HttpsURLConnection.setDefaultSSLSocketFactory(keyStoreFactory.sslContext().socketFactory)
+    test("testUrlConnectionSecureDirect") {
+      val keyStoreFactory = KeyStoreFactory(Configuration.configuration(), MockServerLogger())
+      HttpsURLConnection.setDefaultSSLSocketFactory(keyStoreFactory.sslContext().socketFactory)
 
-    testRequest {
       val url = URI(mockServer.secureEndpoint + "/person?name=peter").toURL()
 
       val connection = url.openConnection() as HttpURLConnection
@@ -183,18 +148,15 @@ class BasicProxyTest {
           .readUtf8(),
       ).contains("Peter the person")
     }
-  }
 
-  @Test
-  fun testUrlConnectionSecureProxied() {
-    val keyStoreFactory = KeyStoreFactory(Configuration.configuration(), MockServerLogger())
-    HttpsURLConnection.setDefaultSSLSocketFactory(keyStoreFactory.sslContext().socketFactory)
+    test("testUrlConnectionSecureProxied") {
+      val keyStoreFactory = KeyStoreFactory(Configuration.configuration(), MockServerLogger())
+      HttpsURLConnection.setDefaultSSLSocketFactory(keyStoreFactory.sslContext().socketFactory)
 
-    testRequest {
       val proxy =
         Proxy(
           Proxy.Type.HTTP,
-          it.remoteAddress(),
+          mockServerClient.remoteAddress(),
         )
 
       val url = URI(mockServer.secureEndpoint + "/person?name=peter").toURL()
@@ -207,22 +169,6 @@ class BasicProxyTest {
           .buffer()
           .readUtf8(),
       ).contains("Peter the person")
-    }
-  }
-
-  private fun testRequest(function: (MockServerClient) -> Unit) {
-    MockServerClient(mockServer.host, mockServer.serverPort).use { mockServerClient ->
-      val request =
-        request()
-          .withPath("/person")
-          .withQueryStringParameter("name", "peter")
-
-      mockServerClient
-        .`when`(
-          request,
-        ).respond(response().withBody("Peter the person!"))
-
-      function(mockServerClient)
     }
   }
 }

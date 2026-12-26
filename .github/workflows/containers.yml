@@ -55,14 +55,14 @@ jobs:
         # The JDKs OkHttp's users are on, from the floor of what it supports to the current LTS.
         #
         # 8 is OkHttp's own baseline and now this repository's: nothing on the test classpath
-        # disagrees — JUnit 5, Testcontainers, assertk and OkHttp are all Java 8 bytecode — and
+        # disagrees — TestBalloon, Testcontainers, assertk and OkHttp are all Java 8 bytecode — and
         # `testJavaVersion` compiles for the target while running the tests on it, so Gradle's
         # own need for 17 doesn't set the floor. MockServer is the one exception, and the
         # suites that use it sit out the older rows; see containers/build.gradle.kts.
         #
         # 11 is the LTS a lot of applications are still on, 17 and 21 the ones most are on
         # today, and 25 the current LTS and the ceiling. 21 also matters for its own reason:
-        # BasicLoomTest is `@EnabledForJreRange(min = JAVA_21)`, and JEP 491 changes its answer
+        # BasicLoomTest runs only from 21 up, and JEP 491 changes its answer
         # on 24+, so the 21 and 25 rows are the before and after of that finding.
         #
         # 27 is the current feature release, past the LTS. It is here for post-quantum TLS:

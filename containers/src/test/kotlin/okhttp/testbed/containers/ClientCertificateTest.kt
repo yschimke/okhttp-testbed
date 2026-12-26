@@ -19,20 +19,13 @@ import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.isEqualTo
 import assertk.assertions.isInstanceOf
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.IOException
 import javax.net.ssl.SSLHandshakeException
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
-import okhttp3.tls.decodeCertificatePem
-import org.junit.jupiter.api.BeforeAll
-import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.TestInstance
-import org.testcontainers.containers.GenericContainer
-import org.testcontainers.junit.jupiter.Container
-import org.testcontainers.junit.jupiter.Testcontainers
 
 /**
  * Mutual TLS, against a listener that genuinely requires a certificate.
@@ -47,149 +40,107 @@ import org.testcontainers.junit.jupiter.Testcontainers
  * same reason the CA is: the CA is generated per container, so an identity committed here could
  * not have been signed by it.
  */
-@Testcontainers
-@TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class ClientCertificateTest {
-  private lateinit var withCertificate: HandshakeCertificates
-  private lateinit var withoutCertificate: HandshakeCertificates
+val ClientCertificateTest by testSuite {
+  testFixture { ClientCertificateFixture() } asContextForAll {
+    /*
+     * The certificate is presented, and the server says whose it was.
+     *
+     * Asserting the response code alone would pass against a listener that had quietly stopped
+     * asking. `/tls` echoes the subject it verified, so this asserts the handshake carried the
+     * identity rather than that a request succeeded.
+     */
+    test("aClientCertificateIsPresentedAndAccepted") {
+      val body = mtlsBody(trustingClient(withCertificate))
 
-  @BeforeAll
-  fun fetchTheFixtureIdentity() {
-    val ca = plainText("/ca.pem").decodeCertificatePem()
-    val held = HeldCertificate.decode(plainText("/client.pem"))
+      assertThat(body, name = "the server's view of the client certificate").contains(CLIENT_SUBJECT)
+    }
 
-    withCertificate =
-      HandshakeCertificates
-        .Builder()
-        .addTrustedCertificate(ca)
-        .heldCertificate(held)
-        .build()
+    /*
+     * It is presented on a *new* connection too, not just the first.
+     *
+     * The pool is emptied between the two calls, so the second handshake is a real one rather than a
+     * reused connection reporting the first handshake's result. Key material that is read once and
+     * cached, or a `KeyManager` consulted only on a cold client, would pass the case above and fail
+     * here.
+     */
+    test("theCertificateIsPresentedOnASecondConnection") {
+      val client = trustingClient(withCertificate)
 
-    withoutCertificate =
-      HandshakeCertificates
-        .Builder()
-        .addTrustedCertificate(ca)
-        .build()
+      assertThat(mtlsBody(client), name = "first connection").contains(CLIENT_SUBJECT)
+      client.connectionPool.evictAll()
+      assertThat(mtlsBody(client), name = "second connection").contains(CLIENT_SUBJECT)
+    }
+
+    /*
+     * With no certificate, the handshake fails — and says what it wanted.
+     *
+     * The failure a caller must not get is a bare connection reset, indistinguishable from the
+     * server having gone away. `certificate_required` is the alert TLS 1.3 defines for exactly this,
+     * and the message carrying it is what turns an outage-looking failure into a fixable one.
+     */
+    test("omittingTheCertificateFailsDistinguishably") {
+      val failure = mtlsFailure(client)
+
+      assertThat(failure, name = "no client certificate").isInstanceOf(SSLHandshakeException::class)
+      assertThat(failure.message.orEmpty().isNotEmpty(), name = "the failure explains itself").isEqualTo(true)
+    }
+
+    /*
+     * A certificate from a CA the server does not accept looks exactly like having none.
+     *
+     * This is the case worth knowing about, and it is not the one you would guess. The server
+     * advertises which issuers it will accept; the JDK's key manager compares its identities against
+     * that list, finds no match, and sends **nothing** — so the server reports a missing certificate
+     * rather than an untrusted one, and the client's logs say the same. Anyone debugging "I
+     * configured a certificate and the server says I did not" is meeting this.
+     *
+     * Asserted as *the same failure* as omitting it, which is the honest statement of the
+     * behaviour rather than a wish about it.
+     */
+    test("aCertificateFromAnUnacceptedIssuerIsNotSent") {
+      val strangerCa = HeldCertificate.Builder().certificateAuthority(0).build()
+      val stranger = HeldCertificate.Builder().signedBy(strangerCa).build()
+
+      val certificates =
+        HandshakeCertificates
+          .Builder()
+          .addTrustedCertificate(ca)
+          .heldCertificate(stranger, strangerCa.certificate)
+          .build()
+
+      val failure = mtlsFailure(trustingClient(certificates))
+
+      assertThat(failure, name = "a certificate from an unaccepted issuer")
+        .isInstanceOf(SSLHandshakeException::class)
+    }
   }
+}
 
-  /**
-   * The certificate is presented, and the server says whose it was.
-   *
-   * Asserting the response code alone would pass against a listener that had quietly stopped
-   * asking. `/tls` echoes the subject it verified, so this asserts the handshake carried the
-   * identity rather than that a request succeeded.
-   */
-  @Test
-  fun aClientCertificateIsPresentedAndAccepted() {
-    val body = mtlsBody(clientWith(withCertificate))
+/** What the fixture calls the identity it mints, echoed back by `/tls`. */
+private const val CLIENT_SUBJECT = "CN=okhttp-testbed client"
 
-    assertThat(body, name = "the server's view of the client certificate").contains(CLIENT_SUBJECT)
-  }
-
-  /**
-   * It is presented on a *new* connection too, not just the first.
-   *
-   * The pool is emptied between the two calls, so the second handshake is a real one rather than a
-   * reused connection reporting the first handshake's result. Key material that is read once and
-   * cached, or a `KeyManager` consulted only on a cold client, would pass the case above and fail
-   * here.
-   */
-  @Test
-  fun theCertificateIsPresentedOnASecondConnection() {
-    val client = clientWith(withCertificate)
-
-    assertThat(mtlsBody(client), name = "first connection").contains(CLIENT_SUBJECT)
-    client.connectionPool.evictAll()
-    assertThat(mtlsBody(client), name = "second connection").contains(CLIENT_SUBJECT)
-  }
-
-  /**
-   * With no certificate, the handshake fails — and says what it wanted.
-   *
-   * The failure a caller must not get is a bare connection reset, indistinguishable from the
-   * server having gone away. `certificate_required` is the alert TLS 1.3 defines for exactly this,
-   * and the message carrying it is what turns an outage-looking failure into a fixable one.
-   */
-  @Test
-  fun omittingTheCertificateFailsDistinguishably() {
-    val failure = mtlsFailure(clientWith(withoutCertificate))
-
-    assertThat(failure, name = "no client certificate").isInstanceOf(SSLHandshakeException::class)
-    assertThat(failure.message.orEmpty().isNotEmpty(), name = "the failure explains itself").isEqualTo(true)
-  }
-
-  /**
-   * A certificate from a CA the server does not accept looks exactly like having none.
-   *
-   * This is the case worth knowing about, and it is not the one you would guess. The server
-   * advertises which issuers it will accept; the JDK's key manager compares its identities against
-   * that list, finds no match, and sends **nothing** — so the server reports a missing certificate
-   * rather than an untrusted one, and the client's logs say the same. Anyone debugging "I
-   * configured a certificate and the server says I did not" is meeting this.
-   *
-   * Asserted as *the same failure* as omitting it, which is the honest statement of the
-   * behaviour rather than a wish about it.
-   */
-  @Test
-  fun aCertificateFromAnUnacceptedIssuerIsNotSent() {
-    val strangerCa = HeldCertificate.Builder().certificateAuthority(0).build()
-    val stranger = HeldCertificate.Builder().signedBy(strangerCa).build()
-
-    val certificates =
-      HandshakeCertificates
-        .Builder()
-        .addTrustedCertificate(plainText("/ca.pem").decodeCertificatePem())
-        .heldCertificate(stranger, strangerCa.certificate)
-        .build()
-
-    val failure = mtlsFailure(clientWith(certificates))
-
-    assertThat(failure, name = "a certificate from an unaccepted issuer")
-      .isInstanceOf(SSLHandshakeException::class)
-  }
-
-  private fun clientWith(certificates: HandshakeCertificates) =
-    OkHttpClient
+private class ClientCertificateFixture : TestServerFixture() {
+  /** The fixture CA, and the client identity it signed. */
+  val withCertificate: HandshakeCertificates by lazy {
+    HandshakeCertificates
       .Builder()
-      .sslSocketFactory(certificates.sslSocketFactory(), certificates.trustManager)
+      .addTrustedCertificate(ca)
+      .heldCertificate(HeldCertificate.decode(plainText("/client.pem")))
       .build()
+  }
 
-  private fun mtlsBody(client: OkHttpClient): String =
-    client.newCall(Request.Builder().url(mtlsUrl()).build()).execute().use { response ->
+  fun mtlsBody(client: OkHttpClient): String =
+    client.newCall(Request.Builder().url(tlsUrl("/tls", TestServer.MTLS_PORT)).build()).execute().use { response ->
       assertThat(response.code, name = "mtls listener").isEqualTo(200)
       response.body.string()
     }
 
-  private fun mtlsFailure(client: OkHttpClient): IOException =
+  fun mtlsFailure(client: OkHttpClient): IOException =
     try {
-      client.newCall(Request.Builder().url(mtlsUrl()).build()).execute().use {
+      client.newCall(Request.Builder().url(tlsUrl("/tls", TestServer.MTLS_PORT)).build()).execute().use {
         throw AssertionError("the mtls listener served a client with no acceptable certificate: HTTP ${it.code}")
       }
     } catch (e: IOException) {
       e
     }
-
-  private fun plainText(path: String): String =
-    OkHttpClient()
-      .newCall(
-        Request
-          .Builder()
-          .url("http://${server.host}:${server.getMappedPort(TestServer.PLAIN_PORT)}$path")
-          .build(),
-      ).execute()
-      .use { response ->
-        check(response.code == 200) { "$path is not being served: HTTP ${response.code}" }
-        response.body.string()
-      }
-
-  private fun mtlsUrl() = "https://${server.host}:${server.getMappedPort(TestServer.MTLS_PORT)}/tls".toHttpUrl()
-
-  companion object {
-    /** What the fixture calls the identity it mints, echoed back by `/tls`. */
-    const val CLIENT_SUBJECT = "CN=okhttp-testbed client"
-
-    @Container
-    @JvmStatic
-    val server: GenericContainer<*> = TestServer.container()
-  }
 }
