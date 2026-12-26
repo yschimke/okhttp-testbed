@@ -1,5 +1,6 @@
 plugins {
   alias(libs.plugins.kotlin.jvm)
+  alias(libs.plugins.testballoon)
 }
 
 // The version of OkHttp under test. Override to check a release candidate or a snapshot:
@@ -127,6 +128,11 @@ fun Test.reportEndpointsTo(task: String) {
   outputs.file(echResults)
 }
 
+// Which suites a task runs is decided by name, not by class file: a TestBalloon suite isn't a class,
+// and `include("**/X.class")` on a Test task has no effect on it. `↘` separates a suite from what is
+// in it, so this is everything inside each suite named.
+fun suites(vararg names: String): List<String> = names.map { "okhttp.testbed.network.$it↘*" }
+
 val networkTest =
   tasks.register<Test>("networkTest") {
     group = "verification"
@@ -135,11 +141,7 @@ val networkTest =
     val testSourceSet = sourceSets.test.get()
     testClassesDirs = testSourceSet.output.classesDirs
     classpath = testSourceSet.runtimeClasspath
-    exclude(
-      "**/$echTestPattern.class",
-      "**/$echConscryptTestPattern.class",
-      "**/$echClientHelloTestPattern.class",
-    )
+    suites(echTestPattern, echConscryptTestPattern, echClientHelloTestPattern).forEach(filter::excludeTestsMatching)
 
     reportEndpointsTo("networkTest")
     ignoreFailures = true
@@ -159,7 +161,7 @@ val echTest =
     val testSourceSet = sourceSets.test.get()
     testClassesDirs = testSourceSet.output.classesDirs
     classpath = testSourceSet.runtimeClasspath
-    include("**/$echTestPattern.class")
+    suites(echTestPattern).forEach(filter::includeTestsMatching)
 
     reportEndpointsTo("echTest")
     enabled = supportsEch
@@ -185,11 +187,8 @@ val echConscryptTest =
     // EchClientHelloTest runs here rather than under networkTest despite calling nobody: it
     // answers the same question as the rest of this task and needs the same Conscrypt, and
     // reading a "the servers agree" result next to a "the bytes are right" one is the point.
-    include(
-      "**/$echConscryptTestPattern.class",
-      "**/$echClientHelloTestPattern.class",
-      "**/$echConscryptPolicyTestPattern.class",
-    )
+    suites(echConscryptTestPattern, echClientHelloTestPattern, echConscryptPolicyTestPattern)
+      .forEach(filter::includeTestsMatching)
 
     reportEndpointsTo("echConscryptTest")
     enabled = supportsEch
@@ -216,9 +215,8 @@ dependencies {
   testImplementation(libs.conscrypt.openjdk.uber)
   testImplementation(libs.testcontainers)
 
-  testImplementation(libs.junit.jupiter.api)
-  testImplementation(libs.junit.jupiter.params)
-  testRuntimeOnly(libs.junit.jupiter.engine)
-  testRuntimeOnly(libs.junit.platform.launcher)
+  testImplementation(libs.testballoon.core)
+  // The exception TestBalloon reports as a skipped test rather than a failed one.
+  testImplementation(libs.opentest4j)
   testImplementation(libs.assertk)
 }

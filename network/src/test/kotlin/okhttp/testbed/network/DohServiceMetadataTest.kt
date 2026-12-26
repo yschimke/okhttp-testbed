@@ -19,10 +19,8 @@ import assertk.assertThat
 import assertk.assertions.isEmpty
 import assertk.assertions.isNotEmpty
 import assertk.assertions.isNotNull
+import de.infix.testBalloon.framework.core.testSuite
 import okhttp3.Dns
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.EnumSource
 
 /**
  * The `HTTPS` records a resolver returns, and what OkHttp makes of them.
@@ -47,31 +45,31 @@ import org.junit.jupiter.params.provider.EnumSource
  * Left out of the build entirely below OkHttp 5.5.0: `includeServiceMetadata` does not exist
  * there, and the suites here have to compile against whatever version the testbed is pointed at.
  */
-class DohServiceMetadataTest {
-  @ParameterizedTest
-  @EnumSource(DohResolver::class, names = ["CLOUDFLARE", "GOOGLE"])
-  fun httpsRecordCarriesTheServiceParameters(resolver: DohResolver) {
-    val records = resolver.availableWithMetadata().records(ECH_ENABLED)
+val DohServiceMetadataTest by testSuite {
+  for (resolver in METADATA_RESOLVERS) {
+    test("httpsRecordCarriesTheServiceParameters $resolver") {
+      val records = resolver.availableWithMetadata().records(ECH_ENABLED)
 
-    val metadata = records.filterIsInstance<Dns.Record.ServiceMetadata>()
-    assertThat(metadata, name = "${resolver.id} HTTPS records for $ECH_ENABLED").isNotEmpty()
+      val metadata = records.filterIsInstance<Dns.Record.ServiceMetadata>()
+      assertThat(metadata, name = "${resolver.id} HTTPS records for $ECH_ENABLED").isNotEmpty()
 
-    val first = metadata.first()
-    // Nullable, because an HTTPS record need not list ALPN. cloudflare-ech.com does, and a record
-    // that arrived carrying nothing would answer the question here with a false yes.
-    assertThat(first.alpnIds, name = "${resolver.id} ALPN ids").isNotNull().isNotEmpty()
+      val first = metadata.first()
+      // Nullable, because an HTTPS record need not list ALPN. cloudflare-ech.com does, and a record
+      // that arrived carrying nothing would answer the question here with a false yes.
+      assertThat(first.alpnIds, name = "${resolver.id} ALPN ids").isNotNull().isNotEmpty()
 
-    // The reason the record matters here: an ECH config list has nowhere else to come from.
-    assertThat(first.echConfigList, name = "${resolver.id} ECH config list").isNotNull()
+      // The reason the record matters here: an ECH config list has nowhere else to come from.
+      assertThat(first.echConfigList, name = "${resolver.id} ECH config list").isNotNull()
 
-    // Addresses still arrive alongside. Asking for the metadata must not cost the resolution.
-    assertThat(
-      records.filterIsInstance<Dns.Record.IpAddress>(),
-      name = "${resolver.id} addresses for $ECH_ENABLED",
-    ).isNotEmpty()
+      // Addresses still arrive alongside. Asking for the metadata must not cost the resolution.
+      assertThat(
+        records.filterIsInstance<Dns.Record.IpAddress>(),
+        name = "${resolver.id} addresses for $ECH_ENABLED",
+      ).isNotEmpty()
+    }
   }
 
-  /**
+  /*
    * A name with no `HTTPS` record still resolves.
    *
    * This is the regression that would matter most and show least: asking for service metadata
@@ -79,53 +77,48 @@ class DohServiceMetadataTest {
    * metadata is absent — whether a given name has an `HTTPS` record is its operator's business
    * and can change without warning.
    */
-  @ParameterizedTest
-  @EnumSource(DohResolver::class, names = ["CLOUDFLARE", "GOOGLE"])
-  fun metadataRequestDoesNotBreakAnOrdinaryName(resolver: DohResolver) {
-    val records = resolver.availableWithMetadata().records(DohResolverTest.DUAL_STACK)
+  for (resolver in METADATA_RESOLVERS) {
+    test("metadataRequestDoesNotBreakAnOrdinaryName $resolver") {
+      val records = resolver.availableWithMetadata().records(DUAL_STACK_NAME)
 
-    assertThat(
-      records.filterIsInstance<Dns.Record.IpAddress>(),
-      name = "${resolver.id} addresses for ${DohResolverTest.DUAL_STACK}",
-    ).isNotEmpty()
+      assertThat(
+        records.filterIsInstance<Dns.Record.IpAddress>(),
+        name = "${resolver.id} addresses for ${DUAL_STACK_NAME}",
+      ).isNotEmpty()
+    }
   }
 
-  /**
+  /*
    * The flag turns it off, and addresses survive that.
    *
    * `includeServiceMetadata` defaults to *on*, so the assertions above would pass whether OkHttp
    * honoured the setting or ignored it entirely. Asserting the off case is what distinguishes
    * those: a build that always queried `HTTPS` would fail here and nowhere else.
    */
-  @ParameterizedTest
-  @EnumSource(DohResolver::class, names = ["CLOUDFLARE", "GOOGLE"])
-  fun metadataCanBeTurnedOff(resolver: DohResolver) {
-    assumeAvailable(resolver)
-    val records = resolver.builder().includeServiceMetadata(false).build().records(ECH_ENABLED)
+  for (resolver in METADATA_RESOLVERS) {
+    test("metadataCanBeTurnedOff $resolver") {
+      assumeAvailable(resolver.endpoint)
+      val records = resolver.builder().includeServiceMetadata(false).build().records(ECH_ENABLED)
 
-    assertThat(
-      records.filterIsInstance<Dns.Record.ServiceMetadata>(),
-      name = "${resolver.id} metadata with includeServiceMetadata off",
-    ).isEmpty()
+      assertThat(
+        records.filterIsInstance<Dns.Record.ServiceMetadata>(),
+        name = "${resolver.id} metadata with includeServiceMetadata off",
+      ).isEmpty()
 
-    assertThat(
-      records.filterIsInstance<Dns.Record.IpAddress>(),
-      name = "${resolver.id} addresses with includeServiceMetadata off",
-    ).isNotEmpty()
-  }
-
-  private fun DohResolver.availableWithMetadata(): Dns {
-    assumeAvailable(this)
-    return builder().includeServiceMetadata(true).build()
-  }
-
-  private fun assumeAvailable(resolver: DohResolver) {
-    val result = Preflight.check(resolver.endpoint)
-    assumeTrue(result.up) { "${resolver.endpoint.server} is unavailable: ${result.detail}" }
-  }
-
-  companion object {
-    /** Publishes an `HTTPS` record carrying an ECH config list — the reason this API exists. */
-    const val ECH_ENABLED = "cloudflare-ech.com"
+      assertThat(
+        records.filterIsInstance<Dns.Record.IpAddress>(),
+        name = "${resolver.id} addresses with includeServiceMetadata off",
+      ).isNotEmpty()
+    }
   }
 }
+
+private fun DohResolver.availableWithMetadata(): Dns {
+  assumeAvailable(endpoint)
+  return builder().includeServiceMetadata(true).build()
+}
+
+/** Publishes an `HTTPS` record carrying an ECH config list — the reason this API exists. */
+private const val ECH_ENABLED = "cloudflare-ech.com"
+
+private val METADATA_RESOLVERS = listOf(DohResolver.CLOUDFLARE, DohResolver.GOOGLE)

@@ -22,6 +22,9 @@ import assertk.assertions.hasSize
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNotNull
 import assertk.assertions.isNull
+import de.infix.testBalloon.framework.core.TestConfig
+import de.infix.testBalloon.framework.core.aroundEachTest
+import de.infix.testBalloon.framework.core.testSuite
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -30,10 +33,6 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Route
 import okhttp3.dnsoverhttps.DnsOverHttps
-import org.junit.jupiter.api.AfterEach
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.EnumSource
 
 /**
  * Confirms Encrypted Client Hello (ECH) end to end, against the servers the IETF and DEfO
@@ -58,215 +57,208 @@ import org.junit.jupiter.params.provider.EnumSource
  * of the cases there don't cross over: the `AndroidDns` variant, and the one covering a host
  * excluded by `network_security_config.xml` — both are Android platform behaviour, not OkHttp's.
  */
-@RequiresEndpoint(Endpoint.CLOUDFLARE_DOH)
-class EchTest {
-  /** The TLS stack under test. */
-  enum class TlsPlatform {
-    /** Whatever OkHttp chooses unaided, which on a JVM is `Jdk9Platform`. */
-    JDK,
+val EchTest by testSuite(testConfig = TestConfig.requires(Endpoint.CLOUDFLARE_DOH).uninstallingPlatform()) {
+  for (platform in TlsPlatform.entries) {
+    test("cloudflareUsesEch $platform", testConfig = TestConfig.requires(Endpoint.CLOUDFLARE_ECH)) {
+      val client = clientOn(platform)
 
-    /** OkHttp's platform with the one call `ConscryptPlatform` omits. */
-    CONSCRYPT_ECH,
-  }
+      val call = client.newCall(Request("https://cloudflare-ech.com/cdn-cgi/trace".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, platform, "cloudflareUsesEch", "cloudflare-ech.com")
+        assertThat(call.routeList.routes.single().echConfigList).isNotNull()
 
-  private lateinit var client: OkHttpClient
-
-  /**
-   * Installs [platform] and builds a client on it.
-   *
-   * Called from the test rather than from a `@BeforeEach`, because which platform to install is
-   * the test's parameter and a `@BeforeEach` can't see it. The client has to be built afterwards
-   * either way: OkHttp reads the platform when it builds a socket factory, so one built earlier
-   * would quietly keep the old stack and the suite would compare a platform against itself.
-   */
-  private fun useClientOn(platform: TlsPlatform) {
-    when (platform) {
-      TlsPlatform.JDK -> EchConscryptPlatform.uninstall()
-      TlsPlatform.CONSCRYPT_ECH -> {
-        assumeTrue(ConscryptEch.isSupported) {
-          "requires Conscrypt 2.7.0 with ECH support on this platform."
-        }
-        EchConscryptPlatform.install()
+        val body = response.body.string()
+        assertThat(body).contains("sni=encrypted")
       }
     }
-
-    val bootstrapClient = OkHttpClient()
-
-    // DNS server is addressed by IP, so resolving the resolver doesn't need a resolver.
-    val dns =
-      DnsOverHttps
-        .Builder()
-        .client(bootstrapClient)
-        .url("https://1.1.1.1/dns-query".toHttpUrl())
-        .includeServiceMetadata(true)
-        .build()
-
-    client =
-      bootstrapClient
-        .newBuilder()
-        .addNetworkInterceptor(RouteTagger)
-        .dns(dns)
-        .build()
   }
 
-  @AfterEach
-  fun tearDown() {
-    // The platform is process-wide, so leaving it installed would hand it to the next suite.
-    EchConscryptPlatform.uninstall()
-  }
+  for (platform in TlsPlatform.entries) {
+    test("echIsAcceptedOnTlsEchDev $platform", testConfig = TestConfig.requires(Endpoint.TLS_ECH_DEV)) {
+      val client = clientOn(platform)
 
-  @ParameterizedTest(name = "{displayName} {0}")
-  @EnumSource(TlsPlatform::class)
-  @RequiresEndpoint(Endpoint.CLOUDFLARE_ECH)
-  fun cloudflareUsesEch(platform: TlsPlatform) {
-    useClientOn(platform)
+      val call = client.newCall(Request("https://tls-ech.dev/".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, platform, "echIsAcceptedOnTlsEchDev", "tls-ech.dev")
+        assertThat(call.routeList.routes.single().echConfigList).isNotNull()
 
-    val call = client.newCall(Request("https://cloudflare-ech.com/cdn-cgi/trace".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, platform, "cloudflareUsesEch", "cloudflare-ech.com")
-      assertThat(call.routeList.routes.single().echConfigList).isNotNull()
+        val body = response.body.string()
 
-      val body = response.body.string()
-      assertThat(body).contains("sni=encrypted")
+        // Only the heading identifies the server we reached; every page links to all of the others.
+        assertThat(body).contains("<h1>tls-ech.dev</h1>")
+        assertThat(body).contains("You are using ECH")
+        assertThat(body).doesNotContain("not using ECH")
+      }
     }
   }
 
-  @ParameterizedTest(name = "{displayName} {0}")
-  @EnumSource(TlsPlatform::class)
-  @RequiresEndpoint(Endpoint.TLS_ECH_DEV)
-  fun echIsAcceptedOnTlsEchDev(platform: TlsPlatform) {
-    useClientOn(platform)
+  for (platform in TlsPlatform.entries) {
+    test("echIsRetriedOnStaleTlsEchDev $platform", testConfig = TestConfig.requires(Endpoint.TLS_ECH_DEV)) {
+      val client = clientOn(platform)
 
-    val call = client.newCall(Request("https://tls-ech.dev/".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, platform, "echIsAcceptedOnTlsEchDev", "tls-ech.dev")
-      assertThat(call.routeList.routes.single().echConfigList).isNotNull()
+      val call = client.newCall(Request("https://stale.tls-ech.dev/".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, platform, "echIsRetriedOnStaleTlsEchDev", "stale.tls-ech.dev")
+        val routes = call.routeList.routes
+        assertThat(routes).hasSize(2)
+        assertThat(routes[0].echConfigList).isNotNull()
+        assertThat(routes[1].echConfigList).isNotNull()
 
-      val body = response.body.string()
-
-      // Only the heading identifies the server we reached; every page links to all of the others.
-      assertThat(body).contains("<h1>tls-ech.dev</h1>")
-      assertThat(body).contains("You are using ECH")
-      assertThat(body).doesNotContain("not using ECH")
+        val body = response.body.string()
+        assertThat(body).contains("<h1>stale.tls-ech.dev</h1>")
+        assertThat(body).contains("You are using ECH")
+        assertThat(body).doesNotContain("not using ECH")
+      }
     }
   }
 
-  @ParameterizedTest(name = "{displayName} {0}")
-  @EnumSource(TlsPlatform::class)
-  @RequiresEndpoint(Endpoint.TLS_ECH_DEV)
-  fun echIsRetriedOnStaleTlsEchDev(platform: TlsPlatform) {
-    useClientOn(platform)
-
-    val call = client.newCall(Request("https://stale.tls-ech.dev/".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, platform, "echIsRetriedOnStaleTlsEchDev", "stale.tls-ech.dev")
-      val routes = call.routeList.routes
-      assertThat(routes).hasSize(2)
-      assertThat(routes[0].echConfigList).isNotNull()
-      assertThat(routes[1].echConfigList).isNotNull()
-
-      val body = response.body.string()
-      assertThat(body).contains("<h1>stale.tls-ech.dev</h1>")
-      assertThat(body).contains("You are using ECH")
-      assertThat(body).doesNotContain("not using ECH")
-    }
-  }
-
-  /**
+  /*
    * This page redirects to 'https://wrong.tls-ech.dev:445/', but nothing is listening on that port
    * on that server.
    */
-  @ParameterizedTest(name = "{displayName} {0}")
-  @EnumSource(TlsPlatform::class)
-  @RequiresEndpoint(Endpoint.TLS_ECH_DEV)
-  fun echIsAcceptedOnWrongTlsEchDev(platform: TlsPlatform) {
-    useClientOn(platform)
+  for (platform in TlsPlatform.entries) {
+    test("echIsAcceptedOnWrongTlsEchDev $platform", testConfig = TestConfig.requires(Endpoint.TLS_ECH_DEV)) {
+      val client = clientOn(platform)
 
-    val verifiedHostnames = mutableListOf<String>()
-    val hostnameVerifier = client.hostnameVerifier
-    val client =
-      client
-        .newBuilder()
-        .hostnameVerifier { hostname, session ->
-          verifiedHostnames += hostname
-          hostnameVerifier.verify(hostname, session)
-        }.followRedirects(false)
-        .build()
+      val verifiedHostnames = mutableListOf<String>()
+      val hostnameVerifier = client.hostnameVerifier
+      val recordingClient =
+        client
+          .newBuilder()
+          .hostnameVerifier { hostname, session ->
+            verifiedHostnames += hostname
+            hostnameVerifier.verify(hostname, session)
+          }.followRedirects(false)
+          .build()
 
-    val call = client.newCall(Request("https://wrong.tls-ech.dev/".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, platform, "echIsAcceptedOnWrongTlsEchDev", "wrong.tls-ech.dev")
-      assertThat(call.routeList.routes.single().echConfigList).isNotNull()
+      val call = recordingClient.newCall(Request("https://wrong.tls-ech.dev/".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, platform, "echIsAcceptedOnWrongTlsEchDev", "wrong.tls-ech.dev")
+        assertThat(call.routeList.routes.single().echConfigList).isNotNull()
 
-      assertThat(response.code).isEqualTo(302)
-      assertThat(response.headers["Location"])
-        .isEqualTo("https://wrong.tls-ech.dev:445/")
-      assertThat(verifiedHostnames).contains("wrong.tls-ech.dev")
+        assertThat(response.code).isEqualTo(302)
+        assertThat(response.headers["Location"])
+          .isEqualTo("https://wrong.tls-ech.dev:445/")
+        assertThat(verifiedHostnames).contains("wrong.tls-ech.dev")
+      }
     }
   }
 
-  /** TLS 1.2 cannot carry ECH. */
-  @ParameterizedTest(name = "{displayName} {0}")
-  @EnumSource(TlsPlatform::class)
-  @RequiresEndpoint(Endpoint.TLS_ECH_DEV)
-  fun tlsIsNotUsedOnTls12TlsEchDev(platform: TlsPlatform) {
-    useClientOn(platform)
+  /* TLS 1.2 cannot carry ECH. */
+  for (platform in TlsPlatform.entries) {
+    test("tlsIsNotUsedOnTls12TlsEchDev $platform", testConfig = TestConfig.requires(Endpoint.TLS_ECH_DEV)) {
+      val client = clientOn(platform)
 
-    val call = client.newCall(Request("https://tls12.tls-ech.dev/".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, platform, "tlsIsNotUsedOnTls12TlsEchDev", "tls12.tls-ech.dev")
-      val routes = call.routeList.routes
-      assertThat(routes).hasSize(2)
-      assertThat(routes[0].echConfigList).isNotNull()
-      assertThat(routes[1].echConfigList).isNull()
+      val call = client.newCall(Request("https://tls12.tls-ech.dev/".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, platform, "tlsIsNotUsedOnTls12TlsEchDev", "tls12.tls-ech.dev")
+        val routes = call.routeList.routes
+        assertThat(routes).hasSize(2)
+        assertThat(routes[0].echConfigList).isNotNull()
+        assertThat(routes[1].echConfigList).isNull()
 
-      val body = response.body.string()
-      assertThat(body).contains("<h1>tls12.tls-ech.dev</h1>")
-      assertThat(body).contains("You are not using ECH")
-      assertThat(body).doesNotContain("You are using ECH")
+        val body = response.body.string()
+        assertThat(body).contains("<h1>tls12.tls-ech.dev</h1>")
+        assertThat(body).contains("You are not using ECH")
+        assertThat(body).doesNotContain("You are using ECH")
+      }
     }
   }
 
-  @ParameterizedTest(name = "{displayName} {0}")
-  @EnumSource(TlsPlatform::class)
-  @RequiresEndpoint(Endpoint.DEFO_IE)
-  fun echIsAcceptedOnDefoIe(platform: TlsPlatform) {
-    useClientOn(platform)
+  for (platform in TlsPlatform.entries) {
+    test("echIsAcceptedOnDefoIe $platform", testConfig = TestConfig.requires(Endpoint.DEFO_IE)) {
+      val client = clientOn(platform)
 
-    val call = client.newCall(Request("https://defo.ie/ech-check.php".toHttpUrl()))
-    call.execute().use { response ->
-      record(call, platform, "echIsAcceptedOnDefoIe", "defo.ie")
-      assertThat(call.routeList.routes.single().echConfigList).isNotNull()
+      val call = client.newCall(Request("https://defo.ie/ech-check.php".toHttpUrl()))
+      call.execute().use { response ->
+        record(call, platform, "echIsAcceptedOnDefoIe", "defo.ie")
+        assertThat(call.routeList.routes.single().echConfigList).isNotNull()
 
-      val body = response.body.string()
-      assertThat(body).contains("SSL_ECH_STATUS: SUCCESS")
+        val body = response.body.string()
+        assertThat(body).contains("SSL_ECH_STATUS: SUCCESS")
+      }
+    }
+  }
+}
+
+/** The TLS stack under test. */
+private enum class TlsPlatform {
+  /** Whatever OkHttp chooses unaided, which on a JVM is `Jdk9Platform`. */
+  JDK,
+
+  /** OkHttp's platform with the one call `ConscryptPlatform` omits. */
+  CONSCRYPT_ECH,
+}
+
+/**
+ * Installs [platform] and builds a client on it.
+ *
+ * The client has to be built after the platform is installed: OkHttp reads the platform when it
+ * builds a socket factory, so one built earlier would quietly keep the old stack and the suite
+ * would compare a platform against itself.
+ */
+private fun clientOn(platform: TlsPlatform): OkHttpClient {
+  when (platform) {
+    TlsPlatform.JDK -> EchConscryptPlatform.uninstall()
+    TlsPlatform.CONSCRYPT_ECH -> {
+      assumeTrue(ConscryptEch.isSupported) {
+        "requires Conscrypt 2.7.0 with ECH support on this platform."
+      }
+      EchConscryptPlatform.install()
     }
   }
 
-  private fun record(
-    call: Call,
-    platform: TlsPlatform,
-    case: String,
-    server: String,
-  ) {
-    val routes = call.routeList.routes
-    EchResultReport.record(
-      suite = "EchTest",
-      case = "$case $platform",
-      server = server,
-      platform = platform.name,
-      attempts =
-        routes.mapIndexed { index, route ->
-          val source =
-            when {
-              index == 0 -> "dns"
-              route.echConfigList != null -> "retry"
-              else -> "fallback"
-            }
-          EchResultReport.Attempt(source, route.echConfigList)
-        },
-    )
+  val bootstrapClient = OkHttpClient()
+
+  // DNS server is addressed by IP, so resolving the resolver doesn't need a resolver.
+  val dns =
+    DnsOverHttps
+      .Builder()
+      .client(bootstrapClient)
+      .url("https://1.1.1.1/dns-query".toHttpUrl())
+      .includeServiceMetadata(true)
+      .build()
+
+  return bootstrapClient
+    .newBuilder()
+    .addNetworkInterceptor(RouteTagger)
+    .dns(dns)
+    .build()
+}
+
+/** The platform is process-wide, so leaving it installed would hand it to the next suite. */
+private fun TestConfig.uninstallingPlatform(): TestConfig =
+  aroundEachTest { action ->
+    try {
+      action()
+    } finally {
+      EchConscryptPlatform.uninstall()
+    }
   }
+
+private fun record(
+  call: Call,
+  platform: TlsPlatform,
+  case: String,
+  server: String,
+) {
+  val routes = call.routeList.routes
+  EchResultReport.record(
+    suite = "EchTest",
+    case = "$case $platform",
+    server = server,
+    platform = platform.name,
+    attempts =
+      routes.mapIndexed { index, route ->
+        val source =
+          when {
+            index == 0 -> "dns"
+            route.echConfigList != null -> "retry"
+            else -> "fallback"
+          }
+        EchResultReport.Attempt(source, route.echConfigList)
+      },
+  )
 }
 
 /**

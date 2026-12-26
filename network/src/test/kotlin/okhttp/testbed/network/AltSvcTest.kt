@@ -18,12 +18,10 @@ package okhttp.testbed.network
 import assertk.assertThat
 import assertk.assertions.isEqualTo
 import assertk.assertions.isIn
+import de.infix.testBalloon.framework.core.testSuite
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.params.ParameterizedTest
-import org.junit.jupiter.params.provider.EnumSource
 
 /**
  * Origins that offer HTTP/3 to a client that has none.
@@ -39,74 +37,74 @@ import org.junit.jupiter.params.provider.EnumSource
  * web is offering a protocol this client cannot take, published so the answer is visible when
  * HTTP/3 support does arrive.
  */
-class AltSvcTest {
-  @ParameterizedTest
-  @EnumSource(H3Origin::class)
-  fun anH3OfferIsIgnoredAndTheConnectionStaysOnH2(origin: H3Origin) {
-    val result = Preflight.check(origin.endpoint)
-    assumeTrue(result.up) { "${origin.endpoint.server} is unavailable: ${result.detail}" }
+val AltSvcTest by testSuite {
+  for (origin in H3Origin.entries) {
+    test("anH3OfferIsIgnoredAndTheConnectionStaysOnH2 $origin") {
+      val result = Preflight.check(origin.endpoint)
+      assumeTrue(result.up) { "${origin.endpoint.server} is unavailable: ${result.detail}" }
 
-    val client = OkHttpClient()
+      val client = OkHttpClient()
 
-    val (protocol, altSvc) =
-      client
-        .newCall(Request.Builder().url(origin.url).build())
-        .execute()
-        .use { response ->
-          assertThat(response.code, name = "${origin.endpoint.server} status").isEqualTo(200)
-          response.protocol to response.header("alt-svc").orEmpty()
-        }
+      val (protocol, altSvc) =
+        client
+          .newCall(Request.Builder().url(origin.url).build())
+          .execute()
+          .use { response ->
+            assertThat(response.code, name = "${origin.endpoint.server} status").isEqualTo(200)
+            response.protocol to response.header("alt-svc").orEmpty()
+          }
 
-    AltSvcReport.record(
-      origin.endpoint.server,
-      AltSvcReport.Row(
-        protocol = protocol.toString(),
-        altSvc = altSvc,
-        advertisesH3 = altSvc.contains("h3"),
-      ),
-    )
+      AltSvcReport.record(
+        origin.endpoint.server,
+        AltSvcReport.Row(
+          protocol = protocol.toString(),
+          altSvc = altSvc,
+          advertisesH3 = altSvc.contains("h3"),
+        ),
+      )
 
-    // HTTP/1.1 is allowed rather than asserted against: an origin is entitled to decline h2, and
-    // failing here for that would be asserting on somebody else's configuration. What is not
-    // allowed is anything else — including OkHttp claiming a protocol it cannot speak.
-    assertThat(protocol, name = "${origin.endpoint.server} negotiated").isIn(Protocol.HTTP_2, Protocol.HTTP_1_1)
+      // HTTP/1.1 is allowed rather than asserted against: an origin is entitled to decline h2, and
+      // failing here for that would be asserting on somebody else's configuration. What is not
+      // allowed is anything else — including OkHttp claiming a protocol it cannot speak.
+      assertThat(protocol, name = "${origin.endpoint.server} negotiated").isIn(Protocol.HTTP_2, Protocol.HTTP_1_1)
+    }
   }
 
-  /**
+  /*
    * A second request on the same client is unaffected by the offer.
    *
    * The first response is where `Alt-Svc` arrives, so a client that acted on it would act on the
    * *next* request rather than that one. Reusing the client is what makes this different from the
    * case above, and it is the shape the bug would actually take.
    */
-  @ParameterizedTest
-  @EnumSource(H3Origin::class)
-  fun theOfferDoesNotAffectTheNextRequest(origin: H3Origin) {
-    val result = Preflight.check(origin.endpoint)
-    assumeTrue(result.up) { "${origin.endpoint.server} is unavailable: ${result.detail}" }
+  for (origin in H3Origin.entries) {
+    test("theOfferDoesNotAffectTheNextRequest $origin") {
+      val result = Preflight.check(origin.endpoint)
+      assumeTrue(result.up) { "${origin.endpoint.server} is unavailable: ${result.detail}" }
 
-    val client = OkHttpClient()
-    val request = Request.Builder().url(origin.url).build()
+      val client = OkHttpClient()
+      val request = Request.Builder().url(origin.url).build()
 
-    val first = client.newCall(request).execute().use { it.protocol }
-    val second = client.newCall(request).execute().use { it.protocol }
+      val first = client.newCall(request).execute().use { it.protocol }
+      val second = client.newCall(request).execute().use { it.protocol }
 
-    assertThat(second, name = "${origin.endpoint.server} after an Alt-Svc offer").isEqualTo(first)
+      assertThat(second, name = "${origin.endpoint.server} after an Alt-Svc offer").isEqualTo(first)
+    }
   }
+}
 
-  /**
-   * The origins that offer HTTP/3.
-   *
-   * `quic.rocks:4433` is in the issue and is not here: it answers `502` today, and an endpoint
-   * that is down is a skip rather than a suite. The three that remain all advertise
-   * `h3=":443"`, checked before they were added rather than assumed.
-   */
-  enum class H3Origin(
-    val endpoint: Endpoint,
-    val url: String,
-  ) {
-    CLOUDFLARE_QUIC(Endpoint.CLOUDFLARE_QUIC, "https://cloudflare-quic.com/"),
-    NGINX_QUIC(Endpoint.NGINX_QUIC, "https://quic.nginx.org/"),
-    HTTP3_IS(Endpoint.HTTP3_IS, "https://http3.is/"),
-  }
+/**
+ * The origins that offer HTTP/3.
+ *
+ * `quic.rocks:4433` is in the issue and is not here: it answers `502` today, and an endpoint
+ * that is down is a skip rather than a suite. The three that remain all advertise
+ * `h3=":443"`, checked before they were added rather than assumed.
+ */
+private enum class H3Origin(
+  val endpoint: Endpoint,
+  val url: String,
+) {
+  CLOUDFLARE_QUIC(Endpoint.CLOUDFLARE_QUIC, "https://cloudflare-quic.com/"),
+  NGINX_QUIC(Endpoint.NGINX_QUIC, "https://quic.nginx.org/"),
+  HTTP3_IS(Endpoint.HTTP3_IS, "https://http3.is/"),
 }

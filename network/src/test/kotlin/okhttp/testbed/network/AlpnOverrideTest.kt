@@ -18,6 +18,8 @@ package okhttp.testbed.network
 import assertk.assertThat
 import assertk.assertions.containsExactly
 import assertk.assertions.isEqualTo
+import de.infix.testBalloon.framework.core.TestConfig
+import de.infix.testBalloon.framework.core.testSuite
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import okhttp3.Call
@@ -27,7 +29,6 @@ import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import org.junit.jupiter.api.Test
 
 /**
  * Confirms an application can choose the ALPN protocols itself.
@@ -45,29 +46,15 @@ import org.junit.jupiter.api.Test
  *
  * Ported from OkHttp's `android-test`, where it ran as a `Remote` test.
  */
-@RequiresEndpoint(Endpoint.GOOGLE)
-class AlpnOverrideTest {
-  class CustomSSLSocketFactory(
-    delegate: SSLSocketFactory,
-  ) : DelegatingSSLSocketFactory(delegate) {
-    override fun configureSocket(sslSocket: SSLSocket): SSLSocket {
-      val parameters = sslSocket.sslParameters
-      parameters.applicationProtocols = arrayOf(ALPN_PROTOCOL)
-      sslSocket.sslParameters = parameters
-      return sslSocket
-    }
-  }
-
-  private var client = OkHttpClient()
-
-  @Test
-  fun getWithCustomSocketFactory() {
+val AlpnOverrideTest by testSuite(testConfig = TestConfig.requires(Endpoint.GOOGLE)) {
+  test("getWithCustomSocketFactory") {
     val requestedProtocols = mutableListOf<String>()
 
-    client =
-      client
+    val defaults = OkHttpClient()
+    val client =
+      defaults
         .newBuilder()
-        .sslSocketFactory(CustomSSLSocketFactory(client.sslSocketFactory), client.x509TrustManager!!)
+        .sslSocketFactory(AlpnSocketFactory(defaults.sslSocketFactory), defaults.x509TrustManager!!)
         .connectionSpecs(
           listOf(
             ConnectionSpec
@@ -101,9 +88,18 @@ class AlpnOverrideTest {
 
     assertThat(requestedProtocols).containsExactly(ALPN_PROTOCOL)
   }
+}
 
-  companion object {
-    /** What the application asks for, in place of the h2-first list OkHttp would send. */
-    private const val ALPN_PROTOCOL = "http/1.1"
+private class AlpnSocketFactory(
+  delegate: SSLSocketFactory,
+) : DelegatingSSLSocketFactory(delegate) {
+  override fun configureSocket(sslSocket: SSLSocket): SSLSocket {
+    val parameters = sslSocket.sslParameters
+    parameters.applicationProtocols = arrayOf(ALPN_PROTOCOL)
+    sslSocket.sslParameters = parameters
+    return sslSocket
   }
 }
+
+/** What the application asks for, in place of the h2-first list OkHttp would send. */
+private const val ALPN_PROTOCOL = "http/1.1"

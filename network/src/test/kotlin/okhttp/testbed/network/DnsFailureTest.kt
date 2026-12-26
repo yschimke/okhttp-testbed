@@ -21,14 +21,13 @@ import assertk.assertions.isInstanceOf
 import assertk.assertions.isNotEmpty
 import assertk.assertions.isNotEqualTo
 import assertk.assertions.isNotNull
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.IOException
 import java.net.InetAddress
 import java.net.UnknownHostException
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.dnsoverhttps.DnsOverHttps
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.api.Test
 
 /**
  * How a resolution failure reaches the caller.
@@ -52,16 +51,15 @@ import org.junit.jupiter.api.Test
  * Which resolvers actually validate is a separate question, and a per-resolver one, so it is
  * asked in [DohMatrixTest] where the answers can be published side by side.
  */
-class DnsFailureTest {
-  /**
+val DnsFailureTest by testSuite {
+  /*
    * A validating resolver's SERVFAIL arrives as `UnknownHostException`, with something to say.
    *
    * `dnssec-failed.org` is signed with a key that does not match, so a resolver that validates
    * refuses to answer. That is not the same as the name not existing, and the next case is the
    * other half of that pair.
    */
-  @Test
-  fun aValidationFailureIsAnUnknownHost() {
+  test("aValidationFailureIsAnUnknownHost") {
     val failure = lookupFailure(SERVFAIL)
 
     assertThat(failure, name = "$SERVFAIL").isInstanceOf(UnknownHostException::class)
@@ -72,7 +70,7 @@ class DnsFailureTest {
     assertThat(failure.message, name = "$SERVFAIL detail").isNotNull()
   }
 
-  /**
+  /*
    * NXDOMAIN and SERVFAIL do not read alike.
    *
    * The two are different questions — "there is no such name" against "I could not find out" —
@@ -81,8 +79,7 @@ class DnsFailureTest {
    * against `"$hostname: SERVFAIL"`. Asserting that the two *differ* rather than pinning either
    * wording is what keeps this a test about the distinction rather than about a string.
    */
-  @Test
-  fun nxdomainDoesNotLookLikeAServerFailure() {
+  test("nxdomainDoesNotLookLikeAServerFailure") {
     val nxdomain = lookupFailure(NXDOMAIN)
     val servfail = lookupFailure(SERVFAIL)
 
@@ -90,7 +87,7 @@ class DnsFailureTest {
     assertThat(nxdomain.message, name = "NXDOMAIN against SERVFAIL").isNotEqualTo(servfail.message)
   }
 
-  /**
+  /*
    * A resolver that answers with an HTTP error preserves the reason for the failure.
    *
    * This is the finding worth having from this suite, and it is not the one you would guess. A
@@ -100,8 +97,7 @@ class DnsFailureTest {
    * this test is about. A caller must be able to find `429` in either representation and tell a
    * throttled resolver from a name that does not exist.
    */
-  @Test
-  fun aResolverHttpErrorPreservesTheStatus() {
+  test("aResolverHttpErrorPreservesTheStatus") {
     assumeAvailable(Endpoint.TESTSERVER_HOST)
 
     // A DoH URL that answers every query with 429. Nothing about the *name* being looked up is
@@ -116,7 +112,7 @@ class DnsFailureTest {
 
     val failure =
       try {
-        val addresses = throttled.lookup(DohResolverTest.DUAL_STACK)
+        val addresses = throttled.lookup(DUAL_STACK_NAME)
         throw AssertionError("a throttled resolver returned $addresses instead of failing")
       } catch (e: IOException) {
         e
@@ -129,7 +125,7 @@ class DnsFailureTest {
     assertThat(detail, name = "a 429 from the resolver").contains("429")
   }
 
-  /**
+  /*
    * No addresses of one family is not "no addresses".
    *
    * `ipv4only.arpa` exists precisely to have A records and no AAAA. With `includeIPv6` on by
@@ -137,39 +133,31 @@ class DnsFailureTest {
    * empty answer to *either* query as failure would make this name unresolvable — on a v4-only
    * network, which is most CI.
    */
-  @Test
-  fun noDataForOneFamilyStillResolvesTheOther() {
+  test("noDataForOneFamilyStillResolvesTheOther") {
     assumeAvailable(Endpoint.GOOGLE_DOH)
 
     val addresses = DohResolver.GOOGLE.dns().lookup(V4_ONLY)
 
     assertThat(addresses, name = "$V4_ONLY addresses").isNotEmpty()
   }
+}
 
-  private fun lookupFailure(hostname: String): Exception {
-    assumeAvailable(Endpoint.GOOGLE_DOH)
+private fun lookupFailure(hostname: String): Exception {
+  assumeAvailable(Endpoint.GOOGLE_DOH)
 
-    return try {
-      val addresses = DohResolver.GOOGLE.dns().lookup(hostname)
-      throw AssertionError("$hostname resolved to $addresses instead of failing")
-    } catch (e: IOException) {
-      e
-    }
-  }
-
-  private fun assumeAvailable(endpoint: Endpoint) {
-    val result = Preflight.check(endpoint)
-    assumeTrue(result.up) { "${endpoint.server} is unavailable: ${result.detail}" }
-  }
-
-  private companion object {
-    /** Signed with a key that does not match, on purpose, since 2009. */
-    const val SERVFAIL = "www.dnssec-failed.org"
-
-    /** A label nobody has registered under a zone that certainly exists. */
-    const val NXDOMAIN = "no-such-label-9f3a.google.com"
-
-    /** RFC 8880: A records and deliberately no AAAA. */
-    const val V4_ONLY = "ipv4only.arpa"
+  return try {
+    val addresses = DohResolver.GOOGLE.dns().lookup(hostname)
+    throw AssertionError("$hostname resolved to $addresses instead of failing")
+  } catch (e: IOException) {
+    e
   }
 }
+
+/** Signed with a key that does not match, on purpose, since 2009. */
+private const val SERVFAIL = "www.dnssec-failed.org"
+
+/** A label nobody has registered under a zone that certainly exists. */
+private const val NXDOMAIN = "no-such-label-9f3a.google.com"
+
+/** RFC 8880: A records and deliberately no AAAA. */
+private const val V4_ONLY = "ipv4only.arpa"

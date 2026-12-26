@@ -19,6 +19,7 @@ import assertk.assertThat
 import assertk.assertions.hasSize
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNotNull
+import de.infix.testBalloon.framework.core.testSuite
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -28,8 +29,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.api.Test
 
 /**
  * HTTP/2 against a stack that shares no code with OkHttp's.
@@ -46,9 +45,8 @@ import org.junit.jupiter.api.Test
  * certificate and sit on different edge addresses, so they cannot coalesce however well the
  * client behaves. `Http2CoalescingTest` makes those conditions against the fixture instead.
  */
-class Http2Test {
-  @Test
-  fun alpnSelectsH2() {
+val Http2Test by testSuite {
+  test("alpnSelectsH2") {
     val response = get("$NGHTTP2/httpbin/get")
 
     assertThat(response.first, name = "nghttp2.org protocol").isEqualTo(Protocol.HTTP_2)
@@ -57,7 +55,7 @@ class Http2Test {
     assertThat(response.second, name = "nghttp2.org handshake").isNotNull()
   }
 
-  /**
+  /*
    * A body large enough to need flow control arrives whole.
    *
    * 100 KB is comfortably past OkHttp's initial 64 KiB window, so this exercises the path where
@@ -69,8 +67,7 @@ class Http2Test {
    * returns exactly this much, which would make a larger figure here assert the cap rather than
    * the client.
    */
-  @Test
-  fun aLargeBodyArrivesIntactUnderFlowControl() {
+  test("aLargeBodyArrivesIntactUnderFlowControl") {
     assumeAvailable(Endpoint.NGHTTP2)
 
     val bytes =
@@ -85,7 +82,7 @@ class Http2Test {
     assertThat(bytes.size, name = "bytes received").isEqualTo(LARGE_BODY)
   }
 
-  /**
+  /*
    * A header far past the HPACK dynamic table, encoded for somebody else's decoder.
    *
    * HPACK is where two implementations most easily agree to differ: the dynamic table is
@@ -93,8 +90,7 @@ class Http2Test {
    * decodes into something else — or fails to decode at all, killing the connection rather than
    * the request. Six kilobytes is past any sensible table size, so it has to be sent literally.
    */
-  @Test
-  fun aLargeHeaderSurvivesADifferentHpackDecoder() {
+  test("aLargeHeaderSurvivesADifferentHpackDecoder") {
     assumeAvailable(Endpoint.NGHTTP2)
 
     val value = "x".repeat(LARGE_HEADER)
@@ -117,7 +113,7 @@ class Http2Test {
     assertThat(echoed.contains(value), name = "the header survived the round trip").isEqualTo(true)
   }
 
-  /**
+  /*
    * Many requests at once, on one connection, all finishing.
    *
    * OkHttp's `Dispatcher` limit and the server's `SETTINGS_MAX_CONCURRENT_STREAMS` are two
@@ -125,8 +121,7 @@ class Http2Test {
    * dropping anything. Twenty is comfortably above nghttp2's default of 100 streams being
    * relevant — the point is not to exhaust it but to have more in flight than one.
    */
-  @Test
-  fun concurrentStreamsAllComplete() {
+  test("concurrentStreamsAllComplete") {
     assumeAvailable(Endpoint.NGHTTP2)
 
     val client = client()
@@ -163,33 +158,26 @@ class Http2Test {
     assertThat(failures.values.toList(), name = "failures among $CONCURRENT concurrent streams").hasSize(0)
     assertThat(codes.values.filter { it == 200 }, name = "successful streams").hasSize(CONCURRENT)
   }
+}
 
-  private fun client() = OkHttpClient()
+private fun client() = OkHttpClient()
 
-  private fun get(url: String): Pair<Protocol, okhttp3.Handshake?> {
-    assumeAvailable(Endpoint.NGHTTP2)
-    return client().newCall(Request.Builder().url(url).build()).execute().use {
-      it.protocol to it.handshake
-    }
-  }
-
-  private fun assumeAvailable(endpoint: Endpoint) {
-    val result = Preflight.check(endpoint)
-    assumeTrue(result.up) { "${endpoint.server} is unavailable: ${result.detail}" }
-  }
-
-  private companion object {
-    const val NGHTTP2 = "https://nghttp2.org"
-
-    /**
-     * Past OkHttp's initial flow-control window, and exactly nghttp2's httpbin's ceiling: asking
-     * for more returns this, so a larger number would test the server's cap and not the client.
-     */
-    const val LARGE_BODY = 102400
-
-    /** Past any sensible HPACK dynamic table, so it cannot be indexed away. */
-    const val LARGE_HEADER = 6000
-
-    const val CONCURRENT = 20
+private fun get(url: String): Pair<Protocol, okhttp3.Handshake?> {
+  assumeAvailable(Endpoint.NGHTTP2)
+  return client().newCall(Request.Builder().url(url).build()).execute().use {
+    it.protocol to it.handshake
   }
 }
+
+private const val NGHTTP2 = "https://nghttp2.org"
+
+/**
+ * Past OkHttp's initial flow-control window, and exactly nghttp2's httpbin's ceiling: asking
+ * for more returns this, so a larger number would test the server's cap and not the client.
+ */
+private const val LARGE_BODY = 102400
+
+/** Past any sensible HPACK dynamic table, so it cannot be indexed away. */
+private const val LARGE_HEADER = 6000
+
+private const val CONCURRENT = 20

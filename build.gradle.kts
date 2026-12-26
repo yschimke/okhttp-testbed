@@ -17,7 +17,7 @@ val testJavaVersion =
     .getOrElse(21)
 
 // The JDK that *compiles* the suites, which is a different question and deliberately not the
-// same setting. OkHttp supports Java 8 and nothing on the test classpath disagrees — JUnit 5,
+// same setting. OkHttp supports Java 8 and nothing on the test classpath disagrees — TestBalloon,
 // Testcontainers, assertk and OkHttp itself are all Java 8 bytecode — but Gradle 9 needs 17 to
 // run at all, so "run the suite on 8" cannot mean "build the whole thing on 8". It means
 // compile with a modern compiler and target 8: `release` and `jvmTarget` below pin the

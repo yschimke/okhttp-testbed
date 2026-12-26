@@ -20,14 +20,13 @@ import assertk.assertions.contains
 import assertk.assertions.isEqualTo
 import assertk.assertions.isNotEmpty
 import assertk.assertions.isNotNull
+import de.infix.testBalloon.framework.core.testSuite
 import java.net.InetAddress
 import java.net.Proxy
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
-import org.junit.jupiter.api.Assumptions.assumeTrue
-import org.junit.jupiter.api.Test
 
 /**
  * What OkHttp makes of an `HTTPS` record's parameters.
@@ -51,8 +50,8 @@ import org.junit.jupiter.api.Test
  *
  * Left out of the build below OkHttp 5.5.0, where `Dns.Record` does not exist.
  */
-class HttpsRecordTest {
-  /**
+val HttpsRecordTest by testSuite {
+  /*
    * `alpn=h3,h2` is three protocols.
    *
    * RFC 9460 §7.1.1: the service's default ALPN — `http/1.1` for the `HTTPS` record type — is
@@ -60,8 +59,7 @@ class HttpsRecordTest {
    * literally would decide the origin cannot speak HTTP/1.1, which it can, and this is precisely
    * the sort of thing that works everywhere until it meets a server that cares.
    */
-  @Test
-  fun theDefaultAlpnIsImpliedByTheRecord() {
+  test("theDefaultAlpnIsImpliedByTheRecord") {
     val metadata = metadataFor(Endpoint.CLOUDFLARE_WWW.server)
 
     val alpn = metadata.alpnIds
@@ -74,15 +72,14 @@ class HttpsRecordTest {
     assertThat(alpn, name = "the default ALPN, implied").contains(Protocol.HTTP_1_1)
   }
 
-  /**
+  /*
    * A record led by `h3` does not mislead a client that has no HTTP/3.
    *
    * The failure this guards against is a client reading `h3` first and either trying it or giving
    * up. OkHttp has no HTTP/3 (see #12), so the only correct outcome is an ordinary HTTP/2
    * connection — and it has to be HTTP/2 rather than HTTP/1.1, or the ALPN list did nothing.
    */
-  @Test
-  fun anAlpnListLedByH3StillConnectsOverH2() {
+  test("anAlpnListLedByH3StillConnectsOverH2") {
     assumeAvailable(Endpoint.CLOUDFLARE_WWW)
 
     OkHttpClient()
@@ -94,27 +91,25 @@ class HttpsRecordTest {
       }
   }
 
-  /**
+  /*
    * No `port` parameter means the scheme's port, not "no port".
    *
    * Cloudflare publishes no `port`, so 443 here is OkHttp supplying the default rather than the
    * record carrying it — which is what makes this worth asserting: a build that reported 0 for an
    * absent parameter would send every caller of this API to port 0.
    */
-  @Test
-  fun anAbsentPortMeansTheSchemeDefault() {
+  test("anAbsentPortMeansTheSchemeDefault") {
     assertThat(metadataFor(Endpoint.CLOUDFLARE_WWW.server).port, name = "port").isEqualTo(443)
   }
 
-  /**
+  /*
    * The address hints resolve to somewhere that answers.
    *
    * Hints are hints — a client may ignore them, and OkHttp does connect via the A and AAAA
    * records rather than through these. But a hint pointing nowhere is the failure mode that
    * matters if it ever starts using them, and it costs one request to find out.
    */
-  @Test
-  fun addressHintsAreReachable() {
+  test("addressHintsAreReachable") {
     val hints = metadataFor(Endpoint.CLOUDFLARE_WWW.server).ipAddressHints
     assertThat(hints, name = "${Endpoint.CLOUDFLARE_WWW.server} address hints").isNotEmpty()
 
@@ -143,36 +138,30 @@ class HttpsRecordTest {
       }
   }
 
-  /**
+  /*
    * A record with no `alpn` at all leaves the list unset rather than defaulted.
    *
    * `defo.ie` publishes `ipv4hint` and `ech` and no `alpn`, which is the other side of
-   * [theDefaultAlpnIsImpliedByTheRecord]: the default is implied *into an existing set*, not
+   * `theDefaultAlpnIsImpliedByTheRecord`: the default is implied *into an existing set*, not
    * conjured where the parameter is absent. Whether a given name publishes `alpn` is its
    * operator's business and can change, which is why this suite reports rather than gates.
    */
-  @Test
-  fun anAbsentAlpnParameterIsNotAnEmptyList() {
+  test("anAbsentAlpnParameterIsNotAnEmptyList") {
     assertThat(metadataFor(Endpoint.DEFO_IE.server).alpnIds, name = "defo.ie ALPN ids").isEqualTo(null)
   }
+}
 
-  private fun metadataFor(hostname: String): Dns.Record.ServiceMetadata {
-    assumeAvailable(Endpoint.GOOGLE_DOH)
+private fun metadataFor(hostname: String): Dns.Record.ServiceMetadata {
+  assumeAvailable(Endpoint.GOOGLE_DOH)
 
-    val records =
-      DohResolver.GOOGLE
-        .builder()
-        .includeServiceMetadata(true)
-        .build()
-        .records(hostname)
+  val records =
+    DohResolver.GOOGLE
+      .builder()
+      .includeServiceMetadata(true)
+      .build()
+      .records(hostname)
 
-    val metadata = records.filterIsInstance<Dns.Record.ServiceMetadata>()
-    assertThat(metadata, name = "$hostname HTTPS records").isNotEmpty()
-    return metadata.first()
-  }
-
-  private fun assumeAvailable(endpoint: Endpoint) {
-    val result = Preflight.check(endpoint)
-    assumeTrue(result.up) { "${endpoint.server} is unavailable: ${result.detail}" }
-  }
+  val metadata = records.filterIsInstance<Dns.Record.ServiceMetadata>()
+  assertThat(metadata, name = "$hostname HTTPS records").isNotEmpty()
+  return metadata.first()
 }
