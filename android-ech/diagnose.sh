@@ -1,18 +1,21 @@
 #!/usr/bin/env bash
-# Temporary: repeats the API 21 test and prints the native crash when there is one.
+# Temporary: runs the real script repeatedly, from a fresh boot each time, and prints the native
+# crash when there is one.
 cd "$(dirname "$0")/.."
-./gradlew :android-ech:min-sdk:assembleDebugAndroidTest || exit 1
-adb wait-for-device
-apk="$(find android-ech/min-sdk/build/outputs/apk -name '*androidTest.apk' | head -1)"
-until adb install -r "$apk" | grep -q Success; do sleep 3; done
-component="$(adb shell pm list instrumentation | tr -d '\r' | sed -n 's/^instrumentation:\([^ ]*minsdk[^ ]*\).*/\1/p')"
-crashes=0
-for i in $(seq 1 25); do
-  adb logcat -c
-  out="$(adb shell am instrument -w "$component" 2>&1 | tr -d '\r')"
-  if grep -q '^OK (1 test' <<<"$out"; then echo "run $i: ok"; else
-    crashes=$((crashes + 1)); echo "run $i: FAILED"; echo "$out" | head -20
-    adb logcat -d -v time | grep -vE 'dex2oat' | tail -150
+failures=0
+for i in $(seq 1 8); do
+  if [ "$i" -gt 1 ]; then adb reboot; sleep 5; fi
+  adb wait-for-device
+  adb logcat -v time >"/tmp/logcat-$i.txt" 2>&1 &
+  logcat=$!
+  if android-ech/run-ech-test.sh --min-sdk >"/tmp/run-$i.txt" 2>&1; then
+    echo "run $i: ok"
+  else
+    failures=$((failures + 1))
+    echo "run $i: FAILED"
+    grep -rh -A3 '<failure' android-ech/build/outputs/androidTest-results/ | head -20
+    grep -nE 'F/libc|F/DEBUG|I/DEBUG|F/art|A/libc|A/art|AndroidRuntime|TestRunner|minsdk' "/tmp/logcat-$i.txt" | tail -200
   fi
+  kill "$logcat"
 done
-echo "RESULT crashes=$crashes of 25"
+echo "RESULT failures=$failures of 8"

@@ -67,7 +67,7 @@ jobs:
       matrix: >-
         ${{ fromJSON(
           (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-          && '{"include":[{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"1"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"2"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"3"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"4"}]}'
+          && '{"include":[{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"1"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"2"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"3"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"4"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"5"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"6"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"7"},{"apiLevel":"21","target":"default","arch":"x86_64","mode":"--min-sdk","n":"8"}]}'
           || '{"include":[{"apiLevel":"37.1","target":"google_apis_playstore_ps16k","arch":"x86_64"}]}'
         ) }}
 
