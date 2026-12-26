@@ -67,6 +67,14 @@ jobs:
           distribution: 'temurin'
           java-version: 21.0.13+100000002.0.LTS
 
+      # Maven Central answers runners with HTTP 429 under load; Google's mirror and the coo.ee cache don't.
+      - name: Use Maven Central mirror
+        uses: yschimke/renovate-config/.github/actions/gradle-central-mirror@main
+        with:
+          coo-maven-url: ${{ vars.COO_MAVEN_URL }}
+          coo-maven-user: ${{ vars.COO_MAVEN_USER }}
+          coo-maven-token: ${{ secrets.COO_MAVEN_TOKEN }}
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.5.0
 
@@ -124,6 +132,14 @@ jobs:
           java-version: |
             ${{ matrix.javaVersion }}
             21
+
+      # Maven Central answers runners with HTTP 429 under load; Google's mirror and the coo.ee cache don't.
+      - name: Use Maven Central mirror
+        uses: yschimke/renovate-config/.github/actions/gradle-central-mirror@main
+        with:
+          coo-maven-url: ${{ vars.COO_MAVEN_URL }}
+          coo-maven-user: ${{ vars.COO_MAVEN_USER }}
+          coo-maven-token: ${{ secrets.COO_MAVEN_TOKEN }}
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.5.0
