@@ -1,6 +1,7 @@
 plugins {
   // AGP 9 brings Kotlin support with it — applying the Kotlin Android plugin here fails.
   alias(libs.plugins.android.library)
+  alias(libs.plugins.testballoon)
 }
 
 // The version of OkHttp under test. This suite defaults to the snapshot rather than to the
@@ -30,7 +31,8 @@ android {
   }
 
   defaultConfig {
-    minSdk = 21
+    // TestBalloon's minimum. OkHttp's is 21, which `android-ech/min-sdk` covers.
+    minSdk = 23
 
     // An AndroidJUnitRunner that calls OkHttp.initialize first. See EchTestRunner for why the
     // library's own androidx Startup initializer doesn't cover an instrumentation APK.
@@ -58,6 +60,7 @@ dependencies {
   androidTestImplementation("com.squareup.okhttp3:okhttp-android:$okhttpVersion")
 
   androidTestImplementation(libs.assertk)
+  androidTestImplementation(libs.testballoon.core)
   androidTestImplementation(libs.junit4)
   androidTestImplementation(libs.androidx.test.runner)
 }

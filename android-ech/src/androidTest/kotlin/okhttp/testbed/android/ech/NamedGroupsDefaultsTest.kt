@@ -18,13 +18,13 @@ package okhttp.testbed.android.ech
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.test.platform.app.InstrumentationRegistry
+import de.infix.testBalloon.framework.core.TestConfig
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.IOException
 import java.net.InetAddress
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.junit.Assume.assumeTrue
-import org.junit.Test
 
 /**
  * The named groups (TLS 1.3 `supported_groups`) this Android release offers by default, through an
@@ -39,12 +39,11 @@ import org.junit.Test
  * `ct-opt-out.test` is used because the network security config already trusts the fixture CA for
  * it, without CT. The platform's trust store is left alone, as an app's would be.
  */
-class NamedGroupsDefaultsTest {
-  @Test
-  fun recordsThePlatformDefault() {
-    val arguments = InstrumentationRegistry.getArguments()
-    assumeTrue("requires the host-side TLS fixture", arguments.getString("namedGroups") == "true")
-
+val NamedGroupsDefaultsTest by testSuite(
+  // Requires the host-side TLS fixture.
+  testConfig = TestConfig.onlyIf(InstrumentationRegistry.getArguments().getString("namedGroups") == "true"),
+) {
+  test("recordsThePlatformDefault") {
     val client =
       OkHttpClient
         .Builder()
@@ -72,30 +71,28 @@ class NamedGroupsDefaultsTest {
 
     AndroidNamedGroupsReport.write(observation, conscryptModuleVersion())
   }
+}
 
-  private fun offeredGroups(body: String): List<String> {
-    val array = Regex("\"supportedCurves\":\\[([^\\]]*)]").find(body)?.groupValues?.get(1).orEmpty()
-    return Regex("\"([^\"]*)\"").findAll(array).map { it.groupValues[1] }.toList()
-  }
+private fun offeredGroups(body: String): List<String> {
+  val array = Regex("\"supportedCurves\":\\[([^\\]]*)]").find(body)?.groupValues?.get(1).orEmpty()
+  return Regex("\"([^\"]*)\"").findAll(array).map { it.groupValues[1] }.toList()
+}
 
-  /**
-   * The Conscrypt mainline module's version, which is what actually decides the groups from
-   * Android 10: the module updates through Google Play independently of the API level. Empty where
-   * there is no module (before Android 10) or it isn't visible to this package.
-   */
-  private fun conscryptModuleVersion(): String {
-    if (Build.VERSION.SDK_INT < 29) return ""
-    return try {
-      val packageManager = InstrumentationRegistry.getInstrumentation().targetContext.packageManager
-      val info = packageManager.getPackageInfo("com.android.conscrypt", PackageManager.MATCH_APEX)
-      info.longVersionCode.toString()
-    } catch (_: PackageManager.NameNotFoundException) {
-      ""
-    }
-  }
-
-  private companion object {
-    private const val FIXTURE_PORT = 8443
-    private const val HOSTNAME = "ct-opt-out.test"
+/**
+ * The Conscrypt mainline module's version, which is what actually decides the groups from
+ * Android 10: the module updates through Google Play independently of the API level. Empty where
+ * there is no module (before Android 10) or it isn't visible to this package.
+ */
+private fun conscryptModuleVersion(): String {
+  if (Build.VERSION.SDK_INT < 29) return ""
+  return try {
+    val packageManager = InstrumentationRegistry.getInstrumentation().targetContext.packageManager
+    val info = packageManager.getPackageInfo("com.android.conscrypt", PackageManager.MATCH_APEX)
+    info.longVersionCode.toString()
+  } catch (_: PackageManager.NameNotFoundException) {
+    ""
   }
 }
+
+private const val FIXTURE_PORT = 8443
+private const val HOSTNAME = "ct-opt-out.test"

@@ -56,8 +56,12 @@ const SOURCE_ROOTS = {
   "android-ech": "android-ech/src/androidTest/kotlin",
 };
 
+/** The one suite the android-ech workflow runs from another module. */
+const MIN_SDK_PACKAGE = "okhttp.testbed.android.minsdk.";
+const MIN_SDK_ROOT = "android-ech/min-sdk/src/androidTest/kotlin";
+
 function sourceUrl(suite) {
-  const root = SOURCE_ROOTS[suite.workflow];
+  const root = suite.className?.startsWith(MIN_SDK_PACKAGE) ? MIN_SDK_ROOT : SOURCE_ROOTS[suite.workflow];
   if (!root || !suite.className) return null;
   return `${REPO}/blob/main/${root}/${suite.className.replaceAll(".", "/")}.kt`;
 }

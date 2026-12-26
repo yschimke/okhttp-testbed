@@ -21,6 +21,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import assertk.assertThat
 import assertk.assertions.contains
 import assertk.assertions.isEqualTo
+import de.infix.testBalloon.framework.core.TestConfig
+import de.infix.testBalloon.framework.core.testSuite
 import java.io.ByteArrayInputStream
 import java.net.InetAddress
 import java.security.KeyStore
@@ -36,8 +38,6 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.Route
 import okhttp3.dnsoverhttps.DnsOverHttps
-import org.junit.Assume.assumeTrue
-import org.junit.Test
 
 /**
  * Encrypted Client Hello, end to end, against the containers `run-ech-test.sh` starts on the
@@ -59,150 +59,148 @@ import org.junit.Test
  *
  * Before API 29 there is no run to have: the fixture origin is TLS 1.3 only, which Android
  * gained in API 29, so the handshake can't complete for reasons that have nothing to do with
- * ECH. Those levels skip, and what they still prove is that the library loads and initializes
- * on them — [EchTestRunner] calls `OkHttp.initialize` before any of this.
+ * ECH. Those levels skip. API 21, the oldest OkHttp supports, has a test of its own instead: see
+ * `EchConfiguredClientTest` in `android-ech/min-sdk`.
  */
-class EncryptedClientHelloTest {
-  /** Whether this device can encrypt a client hello at all. Everything below turns on it. */
-  private val echSupported = Build.VERSION.SDK_INT >= ECH_API_LEVEL
+val EncryptedClientHelloTest by testSuite(
+  testConfig =
+    TestConfig
+      // Requires the host-side ECH fixtures, whose origin is TLS 1.3 only.
+      .onlyIf(InstrumentationRegistry.getArguments().getString("ech") == "true")
+      .onlyIf(Build.VERSION.SDK_INT >= TLS_13_API_LEVEL),
+) {
+  testFixture { fixture() } asContextForEach {
+    test("greenPathAcceptsEncryptedClientHello") {
+      val result = get(GREEN_NAME)
+      record("greenPathAcceptsEncryptedClientHello", GREEN_NAME, result.routes)
 
-  @Test
-  fun greenPathAcceptsEncryptedClientHello() {
-    val result = fixture().get(GREEN_NAME)
-    record("greenPathAcceptsEncryptedClientHello", GREEN_NAME, result.routes)
-
-    assertThat(result.body).contains("\"echAccepted\":$echSupported")
-    assertThat(result.body).contains("\"serverName\":\"$GREEN_NAME\"")
-  }
-
-  @Test
-  fun rejectedConfigIsRetriedWithServerConfig() {
-    val result = fixture().get(RETRY_NAME)
-    record("rejectedConfigIsRetriedWithServerConfig", RETRY_NAME, result.routes)
-
-    assertThat(result.body).contains("\"echAccepted\":$echSupported")
-    assertThat(result.body).contains("\"serverName\":\"$RETRY_NAME\"")
-  }
-
-  @Test
-  fun rejectedConfigWithoutServerConfigIsRetriedWithoutEch() {
-    val result = fixture().get(DISABLED_NAME)
-    record("rejectedConfigWithoutServerConfigIsRetriedWithoutEch", DISABLED_NAME, result.routes)
-
-    assertThat(result.body).contains("\"echAccepted\":false")
-    assertThat(result.body).contains("\"serverName\":\"$DISABLED_NAME\"")
-  }
-
-  private fun record(
-    case: String,
-    server: String,
-    routes: List<Route>,
-  ) {
-    EchResultReport.record(
-      suite = "EncryptedClientHelloTest",
-      case = case,
-      server = server,
-      attempts =
-        routes.mapIndexed { index, route ->
-          val source =
-            when {
-              index == 0 -> "dns"
-              route.echConfigList != null -> "retry"
-              else -> "fallback"
-            }
-          EchResultReport.Attempt(source, route.echConfigList?.toByteArray())
-        },
-    )
-  }
-
-  private fun fixture(): Fixture {
-    val arguments = InstrumentationRegistry.getArguments()
-    assumeTrue("requires the host-side ECH fixtures", arguments.getString("ech") == "true")
-    assumeTrue(
-      "the ECH fixture origin is TLS 1.3 only, which Android has from API $TLS_13_API_LEVEL",
-      Build.VERSION.SDK_INT >= TLS_13_API_LEVEL,
-    )
-    val dohPort = requireNotNull(arguments.getString("dohPort")).toInt()
-    val caCertificate = Base64.decode(requireNotNull(arguments.getString("caCertificate")), Base64.DEFAULT)
-    val (sslContext, trustManager) = sslContext(caCertificate)
-    return Fixture(dohPort, sslContext, trustManager)
-  }
-
-  private class Fixture(
-    dohPort: Int,
-    sslContext: SSLContext,
-    trustManager: X509TrustManager,
-  ) {
-    private val client: OkHttpClient
-
-    init {
-      val bootstrapClient =
-        OkHttpClient
-          .Builder()
-          .sslSocketFactory(sslContext.socketFactory, trustManager)
-          .build()
-      val dns =
-        DnsOverHttps
-          .Builder()
-          .client(bootstrapClient)
-          .url("https://$DOH_NAME:$dohPort/dns-query".toHttpUrl())
-          .bootstrapDnsHosts(InetAddress.getByName("127.0.0.1"))
-          // HTTPS records, which is where the ECH config list and the origin's port arrive.
-          .includeServiceMetadata(true)
-          // The fixture resolves to 127.0.0.1, forwarded to the host by `adb reverse`.
-          .resolvePrivateAddresses(true)
-          .post(true)
-          .build()
-      client =
-        bootstrapClient
-          .newBuilder()
-          .dns(dns)
-          .addNetworkInterceptor(FixtureRouteTagger)
-          .build()
+      assertThat(result.body).contains("\"echAccepted\":$echSupported")
+      assertThat(result.body).contains("\"serverName\":\"$GREEN_NAME\"")
     }
 
-    fun get(hostname: String): FixtureResult {
-      // Use the unprivileged port exposed by the fixture. Older Android releases ignore the
-      // HTTPS record's port when ECH is unavailable and otherwise fall back to port 443, which
-      // adb cannot reverse without root on current emulator images.
-      val call = client.newCall(Request("https://$hostname:$FIXTURE_PORT/".toHttpUrl()))
-      return call.execute().use { response ->
-        assertThat(response.code).isEqualTo(200)
-        FixtureResult(response.body.string(), call.fixtureRoutes.routes.toList())
-      }
-    }
-  }
+    test("rejectedConfigIsRetriedWithServerConfig") {
+      val result = get(RETRY_NAME)
+      record("rejectedConfigIsRetriedWithServerConfig", RETRY_NAME, result.routes)
 
-  private companion object {
-    private fun sslContext(caCertificatePem: ByteArray): Pair<SSLContext, X509TrustManager> {
-      val certificate =
-        CertificateFactory
-          .getInstance("X.509")
-          .generateCertificate(ByteArrayInputStream(caCertificatePem))
-      val keyStore = KeyStore.getInstance(KeyStore.getDefaultType())
-      keyStore.load(null)
-      keyStore.setCertificateEntry("fixture", certificate)
-      val trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-      trustManagerFactory.init(keyStore)
-      val trustManager = trustManagerFactory.trustManagers.single() as X509TrustManager
-      val sslContext = SSLContext.getInstance("TLS")
-      sslContext.init(null, arrayOf(trustManager), null)
-      return sslContext to trustManager
+      assertThat(result.body).contains("\"echAccepted\":$echSupported")
+      assertThat(result.body).contains("\"serverName\":\"$RETRY_NAME\"")
     }
 
-    /** `android.net.ssl.EchConfigList`, and so OkHttp's Android ECH, arrived in API 37. */
-    private const val ECH_API_LEVEL = 37
+    test("rejectedConfigWithoutServerConfigIsRetriedWithoutEch") {
+      val result = get(DISABLED_NAME)
+      record("rejectedConfigWithoutServerConfigIsRetriedWithoutEch", DISABLED_NAME, result.routes)
 
-    /** The fixture origin sets `MinVersion: tls.VersionTLS13`, and Android has TLS 1.3 from 29. */
-    private const val TLS_13_API_LEVEL = 29
-
-    private const val DOH_NAME = "doh.test"
-    private const val FIXTURE_PORT = 8443
-    private const val GREEN_NAME = "green.secret.test"
-    private const val RETRY_NAME = "retry.secret.test"
-    private const val DISABLED_NAME = "disabled.secret.test"
+      assertThat(result.body).contains("\"echAccepted\":false")
+      assertThat(result.body).contains("\"serverName\":\"$DISABLED_NAME\"")
+    }
   }
 }
+
+/** Whether this device can encrypt a client hello at all. Everything below turns on it. */
+private val echSupported = Build.VERSION.SDK_INT >= ECH_API_LEVEL
+
+private fun record(
+  case: String,
+  server: String,
+  routes: List<Route>,
+) {
+  EchResultReport.record(
+    suite = "EncryptedClientHelloTest",
+    case = case,
+    server = server,
+    attempts =
+      routes.mapIndexed { index, route ->
+        val source =
+          when {
+            index == 0 -> "dns"
+            route.echConfigList != null -> "retry"
+            else -> "fallback"
+          }
+        EchResultReport.Attempt(source, route.echConfigList?.toByteArray())
+      },
+  )
+}
+
+private fun fixture(): Fixture {
+  val arguments = InstrumentationRegistry.getArguments()
+  val dohPort = requireNotNull(arguments.getString("dohPort")).toInt()
+  val caCertificate = Base64.decode(requireNotNull(arguments.getString("caCertificate")), Base64.DEFAULT)
+  val (sslContext, trustManager) = sslContext(caCertificate)
+  return Fixture(dohPort, sslContext, trustManager)
+}
+
+private class Fixture(
+  dohPort: Int,
+  sslContext: SSLContext,
+  trustManager: X509TrustManager,
+) {
+  private val client: OkHttpClient
+
+  init {
+    val bootstrapClient =
+      OkHttpClient
+        .Builder()
+        .sslSocketFactory(sslContext.socketFactory, trustManager)
+        .build()
+    val dns =
+      DnsOverHttps
+        .Builder()
+        .client(bootstrapClient)
+        .url("https://$DOH_NAME:$dohPort/dns-query".toHttpUrl())
+        .bootstrapDnsHosts(InetAddress.getByName("127.0.0.1"))
+        // HTTPS records, which is where the ECH config list and the origin's port arrive.
+        .includeServiceMetadata(true)
+        // The fixture resolves to 127.0.0.1, forwarded to the host by `adb reverse`.
+        .resolvePrivateAddresses(true)
+        .post(true)
+        .build()
+    client =
+      bootstrapClient
+        .newBuilder()
+        .dns(dns)
+        .addNetworkInterceptor(FixtureRouteTagger)
+        .build()
+  }
+
+  fun get(hostname: String): FixtureResult {
+    // Use the unprivileged port exposed by the fixture. Older Android releases ignore the
+    // HTTPS record's port when ECH is unavailable and otherwise fall back to port 443, which
+    // adb cannot reverse without root on current emulator images.
+    val call = client.newCall(Request("https://$hostname:$FIXTURE_PORT/".toHttpUrl()))
+    return call.execute().use { response ->
+      assertThat(response.code).isEqualTo(200)
+      FixtureResult(response.body.string(), call.fixtureRoutes.routes.toList())
+    }
+  }
+}
+
+private fun sslContext(caCertificatePem: ByteArray): Pair<SSLContext, X509TrustManager> {
+  val certificate =
+    CertificateFactory
+      .getInstance("X.509")
+      .generateCertificate(ByteArrayInputStream(caCertificatePem))
+  val keyStore = KeyStore.getInstance(KeyStore.getDefaultType())
+  keyStore.load(null)
+  keyStore.setCertificateEntry("fixture", certificate)
+  val trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+  trustManagerFactory.init(keyStore)
+  val trustManager = trustManagerFactory.trustManagers.single() as X509TrustManager
+  val sslContext = SSLContext.getInstance("TLS")
+  sslContext.init(null, arrayOf(trustManager), null)
+  return sslContext to trustManager
+}
+
+/** `android.net.ssl.EchConfigList`, and so OkHttp's Android ECH, arrived in API 37. */
+private const val ECH_API_LEVEL = 37
+
+/** The fixture origin sets `MinVersion: tls.VersionTLS13`, and Android has TLS 1.3 from 29. */
+private const val TLS_13_API_LEVEL = 29
+
+private const val DOH_NAME = "doh.test"
+private const val FIXTURE_PORT = 8443
+private const val GREEN_NAME = "green.secret.test"
+private const val RETRY_NAME = "retry.secret.test"
+private const val DISABLED_NAME = "disabled.secret.test"
 
 private data class FixtureResult(
   val body: String,

@@ -63,7 +63,9 @@ function sourceUrl(suite) {
     network: "network/src/test/kotlin",
     "android-ech": "android-ech/src/androidTest/kotlin",
   };
-  const root = roots[suite.workflow];
+  const root = suite.className?.startsWith("okhttp.testbed.android.minsdk.")
+    ? "android-ech/min-sdk/src/androidTest/kotlin"
+    : roots[suite.workflow];
   return root && suite.className
     ? `https://github.com/yschimke/okhttp-testbed/blob/main/${root}/${suite.className.replaceAll(".", "/")}.kt`
     : "";
