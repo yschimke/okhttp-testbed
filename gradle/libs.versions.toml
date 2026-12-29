@@ -2,7 +2,7 @@
 agp = "9.5.1"
 androidx-test-runner = "1.7.0"
 assertk = "0.28.1"
-conscrypt = "2.9.0"
+conscrypt = "2.10.0"
 junit4 = "4.13.2"
 kotlin = "2.5.0"
 # Must match the mockserver/mockserver image tag; the client refuses to talk to a
